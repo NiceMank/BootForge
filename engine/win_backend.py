@@ -630,8 +630,16 @@ def _write_raw_windows_disk(
         last_emit = t0
         written_out = ctypes.c_ulong(0)
 
+        from engine.proc_control import get_global_registry
+
+        _reg = get_global_registry()
+        if _reg.is_cancelled():
+            raise InterruptedError("Écriture brute annulée par l'utilisateur.")
+
         with stream_opener() as fin:
             while True:
+                if _reg.is_cancelled():
+                    raise InterruptedError("Écriture brute annulée par l'utilisateur.")
                 buf = fin.read(chunk_size)
                 if not buf:
                     break
@@ -857,10 +865,17 @@ def execute_win_flash_direct(
             done_b = 0
             t0 = time.monotonic()
             last_emit = t0
+            from engine.proc_control import get_global_registry
+
+            _reg = get_global_registry()
             for sf, df, _sz in all_files:
+                if _reg.is_cancelled():
+                    raise InterruptedError("Copie split_wim annulée par l'utilisateur.")
                 df.parent.mkdir(parents=True, exist_ok=True)
                 with open(sf, "rb") as fin, open(df, "wb") as fout:
                     while True:
+                        if _reg.is_cancelled():
+                            raise InterruptedError("Copie split_wim annulée par l'utilisateur.")
                         buf = fin.read(2 * 1024 * 1024)
                         if not buf:
                             break
@@ -884,9 +899,8 @@ def execute_win_flash_direct(
 
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (DISM 3800 Mo)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
-            from engine.proc_control import get_global_registry
 
-            proc = get_global_registry().run_managed(
+            proc = _reg.run_managed(
                 [
                     "dism",
                     "/Split-Image",
@@ -900,6 +914,12 @@ def execute_win_flash_direct(
             )
             if proc.returncode != 0:
                 raise RuntimeError(f"Échec DISM /Split-Image : {proc.stdout}\n{proc.stderr}")
+            for swm_f in (usb_root / wim_rel_dir).glob("install*.swm"):
+                try:
+                    with open(swm_f, "rb") as _sf:
+                        os.fsync(_sf.fileno())
+                except OSError:
+                    pass
         else:
             copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0)
 
@@ -908,15 +928,22 @@ def execute_win_flash_direct(
             (usb_root / "autounattend.xml").write_text(build_autounattend_xml(win_tweaks), encoding="utf-8")
 
         if driver_dir and os.path.isdir(os.path.realpath(driver_dir)):
+            from engine.proc_control import get_global_registry
+
+            _reg = get_global_registry()
             emit_progress(94, "drivers", "Injection du dossier de pilotes ($WinPEDriver$)...")
             dest_drv = usb_root / "$WinPEDriver$"
             src_root = Path(os.path.realpath(driver_dir))
             for root, dirs, files in os.walk(src_root, followlinks=False):
+                if _reg.is_cancelled():
+                    raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
                 dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
                 rel = Path(root).relative_to(src_root)
                 target_sub = dest_drv / rel
                 target_sub.mkdir(parents=True, exist_ok=True)
                 for fn in files:
+                    if _reg.is_cancelled():
+                        raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
                     sf = Path(root) / fn
                     if not sf.is_symlink() and sf.is_file():
                         shutil.copy2(sf, target_sub / fn)
@@ -1039,8 +1066,13 @@ def execute_win_ventoy(
         emit_log_fn=emit_log,
     )
 
+    from engine.proc_control import get_global_registry
+
+    _vreg = get_global_registry()
     vroot_resolved = vroot.resolve()
     for rel in remove_isos:
+        if _vreg.is_cancelled():
+            raise InterruptedError("Suppression Ventoy annulée par l'utilisateur.")
         norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
         target_file = (vroot_resolved / norm).resolve()
         if target_file != vroot_resolved and target_file.is_relative_to(vroot_resolved) and target_file.is_file():

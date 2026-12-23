@@ -654,15 +654,17 @@ class BootForgeMainWindow(QMainWindow):
         self._lbl_pct.setText("2 %")
         self._lbl_status_badge.setText(t("status_badge_sim") if dry_run else t("status_badge_running"))
         self._lbl_status_msg.setText(t("ui_104"))
+        self._btn_cancel.setEnabled(True)
         self._btn_cancel.setVisible(True)
 
         self._task_ctrl.run_engine_job(job, dry_run)
 
     def _cancel_job(self) -> None:
         self._task_ctrl.cancel()
-        self.append_log("warn", "Annulation demandée par l'utilisateur.")
-        self._lbl_status_badge.setText(t("status_badge_cancelled"))
-        self._lbl_status_msg.setText(t("status_badge_cancelled"))
+        self.append_log("warn", t("ui_cancelling_requested"))
+        self._lbl_status_badge.setText(t("status_badge_cancelling"))
+        self._lbl_status_msg.setText(t("status_badge_cancelling"))
+        self._btn_cancel.setEnabled(False)
 
     def _handle_telemetry(self, ev: Dict[str, Any]) -> None:
         etype = ev.get("type")

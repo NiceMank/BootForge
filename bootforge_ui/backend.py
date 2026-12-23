@@ -206,13 +206,19 @@ class ActiveProcessController:
                 return False
             self._busy = True
             self._cancel_flag.clear()
-            cancel_channel = CancelChannel()
+            try:
+                cancel_channel = CancelChannel()
+            except Exception:
+                self._busy = False
+                self._cancel_channel = None
+                raise
             self._cancel_channel = cancel_channel
 
         def _worker() -> None:
-            fd, job_file = tempfile.mkstemp(prefix="bootforge-job-", suffix=".json")
+            job_file: Optional[str] = None
             exit_code = 1
             try:
+                fd, job_file = tempfile.mkstemp(prefix="bootforge-job-", suffix=".json")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(job, f, indent=2, ensure_ascii=False)
                 os.chmod(job_file, 0o600)
@@ -292,10 +298,11 @@ class ActiveProcessController:
                     self._busy = False
                 self._cancel_flag.clear()
                 cancel_channel.cleanup()
-                try:
-                    os.unlink(job_file)
-                except OSError:
-                    pass
+                if job_file:
+                    try:
+                        os.unlink(job_file)
+                    except OSError:
+                        pass
                 self._safe_idle_call(on_done, exit_code == 0, exit_code)
 
         self._start_worker(_worker)
@@ -315,7 +322,12 @@ class ActiveProcessController:
                 return False
             self._busy = True
             self._cancel_flag.clear()
-            cancel_channel = CancelChannel()
+            try:
+                cancel_channel = CancelChannel()
+            except Exception:
+                self._busy = False
+                self._cancel_channel = None
+                raise
             self._cancel_channel = cancel_channel
 
         def _worker() -> None:

@@ -1379,6 +1379,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "ANNULÉ",
         "en": "CANCELLED",
     },
+    "status_badge_cancelling": {
+        "fr": "ANNULATION…",
+        "en": "CANCELLING…",
+    },
+    "ui_cancelling_requested": {
+        "fr": "Annulation demandée — arrêt en cours…",
+        "en": "Cancellation requested — stopping…",
+    },
     "app_system_disk_tag": {
         "fr": "DISQUE SYSTÈME",
         "en": "SYSTEM DISK",

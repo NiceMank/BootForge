@@ -137,6 +137,8 @@ class WinTaskController(QObject):
         self._is_engine_job = False
         self._cancel_flag = threading.Event()
         self._active_proc: Optional[subprocess.Popen] = None
+        self._uac_handle: Optional[int] = None
+        self._uac_job_handle: Optional[int] = None
         self._worker_thread: Optional[threading.Thread] = None
         self._cancel_channel: Optional[Any] = None
 
@@ -151,17 +153,21 @@ class WinTaskController(QObject):
         th.start()
 
     def cancel(self) -> None:
-        from engine.proc_control import get_global_registry, terminate_process_tree
+        from engine.proc_control import get_global_registry, terminate_job, terminate_process_tree
 
         self._cancel_flag.set()
         with self._lock:
             proc = self._active_proc
             channel = self._cancel_channel
             is_engine = self._is_engine_job
+            uac_job = self._uac_job_handle
         if is_engine:
             get_global_registry().request_cancel()
         if channel is not None:
             channel.signal_cancel()
+        if uac_job:
+            # Give cooperative cancel a brief window on the worker loop; job termination escalates in cancel_and_wait / loop
+            pass
         if proc is not None and proc.poll() is None:
             threading.Thread(
                 target=terminate_process_tree,
@@ -185,13 +191,15 @@ class WinTaskController(QObject):
         timeout_ms: int = 10000,
     ) -> bool:
         """Cancel active job/process (including admin/UAC), escalate to kill, and wait for thread exit."""
-        from engine.proc_control import get_global_registry, terminate_process_tree
+        from engine.proc_control import get_global_registry, terminate_job, terminate_process_tree
 
         self._cancel_flag.set()
         with self._lock:
             proc = self._active_proc
             channel = self._cancel_channel
             is_engine = self._is_engine_job
+            uac_job = self._uac_job_handle
+            uac_handle = self._uac_handle
         if is_engine:
             get_global_registry().request_cancel()
         if channel is not None:
@@ -202,6 +210,15 @@ class WinTaskController(QObject):
         if is_engine and not get_global_registry().terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec):
             proc_dead = False
         thread_done = self.wait_all(timeout_ms=timeout_ms)
+        if not thread_done and uac_job:
+            terminate_job(uac_job, 143)
+            thread_done = self.wait_all(timeout_ms=max(1000, int(kill_wait_sec * 1000)))
+        if not thread_done and uac_handle and sys.platform == "win32":
+            try:
+                ctypes.windll.kernel32.TerminateProcess(uac_handle, 143)
+            except Exception:
+                pass
+            thread_done = self.wait_all(timeout_ms=max(1000, int(kill_wait_sec * 1000)))
         return proc_dead and thread_done
 
     def _set_busy(self, busy: bool) -> None:
@@ -218,17 +235,25 @@ class WinTaskController(QObject):
             self._busy = True
             self._is_engine_job = True
             self._cancel_flag.clear()
-            cancel_channel = CancelChannel()
+            try:
+                cancel_channel = CancelChannel()
+            except Exception:
+                self._busy = False
+                self._is_engine_job = False
+                self._cancel_channel = None
+                raise
             self._cancel_channel = cancel_channel
         self.busy_changed.emit(True)
 
         def _worker() -> None:
-            fd, job_file = tempfile.mkstemp(prefix="bootforge-job-", suffix=".json")
-            efd, event_file = tempfile.mkstemp(prefix="bootforge-ev-", suffix=".jsonl")
-            os.close(efd)
+            job_file: Optional[str] = None
+            event_file: Optional[str] = None
             exit_code = 1
             msg = ""
             try:
+                fd, job_file = tempfile.mkstemp(prefix="bootforge-job-", suffix=".json")
+                efd, event_file = tempfile.mkstemp(prefix="bootforge-ev-", suffix=".jsonl")
+                os.close(efd)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(job, f, indent=2, ensure_ascii=False)
 
@@ -307,15 +332,18 @@ class WinTaskController(QObject):
             finally:
                 with self._lock:
                     self._active_proc = None
+                    self._uac_handle = None
+                    self._uac_job_handle = None
                     self._cancel_channel = None
                     self._is_engine_job = False
                 self._set_busy(False)
                 cancel_channel.cleanup()
                 for p in (job_file, event_file):
-                    try:
-                        os.unlink(p)
-                    except OSError:
-                        pass
+                    if p:
+                        try:
+                            os.unlink(p)
+                        except OSError:
+                            pass
                 self.job_done.emit(exit_code == 0, exit_code, msg)
 
         self._start_worker(_worker)
@@ -344,7 +372,13 @@ class WinTaskController(QObject):
         event_file: str,
         cancel_channel: Optional[Any] = None,
     ) -> tuple[int, str]:
-        """Launch hidden UAC-elevated worker and stream JSONL telemetry events live."""
+        """Launch hidden UAC-elevated worker and stream JSONL telemetry events live.
+
+        Best-effort Job Object attachment ensures child termination when permitted by Windows policy.
+        Note: if ShellExecuteExW returns a null hProcess, we explicitly report an error instead of success.
+        """
+        from engine.proc_control import assign_process_to_job, close_win_handle, create_kill_on_close_job, terminate_job
+
         cancel_arg = f' --cancel-file "{cancel_channel.path}"' if cancel_channel is not None else ""
         if getattr(sys, "frozen", False):
             exe = sys.executable
@@ -373,32 +407,43 @@ class WinTaskController(QObject):
                 ("hProcess", ctypes.c_void_p),
             ]
 
-        if self._cancel_flag.is_set():
-            return 143, "Opération annulée avant élévation UAC."
+        with self._lock:
+            if self._cancel_flag.is_set():
+                return 143, "Opération annulée avant élévation UAC."
 
-        SEE_MASK_NOCLOSEPROCESS = 0x00000040
-        WAIT_OBJECT_0 = 0
-        sei = SHELLEXECUTEINFO()
-        sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFO)
-        sei.fMask = SEE_MASK_NOCLOSEPROCESS
-        sei.lpVerb = "runas"
-        sei.lpFile = exe
-        sei.lpParameters = params
-        sei.nShow = 0  # SW_HIDE
+            SEE_MASK_NOCLOSEPROCESS = 0x00000040
+            WAIT_OBJECT_0 = 0
+            sei = SHELLEXECUTEINFO()
+            sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFO)
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS
+            sei.lpVerb = "runas"
+            sei.lpFile = exe
+            sei.lpParameters = params
+            sei.nShow = 0  # SW_HIDE
 
-        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
-            err = ctypes.GetLastError()
-            if err == 1223:
-                return 126, "Authentification administrateur Windows annulée."
-            return 1, f"Impossible de lancer le worker élevé (Win32={err})."
+            if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+                err = ctypes.GetLastError()
+                if err == 1223:
+                    return 126, "Authentification administrateur Windows annulée."
+                return 1, f"Impossible de lancer le worker élevé (Win32={err})."
+
+            h_proc = sei.hProcess
+            if not h_proc:
+                return 1, "Handle de processus élevé absent : suivi et annulation non garantis."
+
+            job_h = create_kill_on_close_job()
+            if job_h:
+                assign_process_to_job(job_h, int(h_proc))
+            self._uac_handle = int(h_proc)
+            self._uac_job_handle = job_h
 
         import time as _time
 
-        h_proc = sei.hProcess
         kernel32 = ctypes.windll.kernel32
         pos = 0
         exit_code_c = ctypes.c_ulong(1)
         cancel_sent_at: Optional[float] = None
+        forced_terminate = False
 
         try:
             while True:
@@ -407,7 +452,10 @@ class WinTaskController(QObject):
                         if cancel_channel is not None:
                             cancel_channel.signal_cancel()
                         cancel_sent_at = _time.monotonic()
-                    elif (_time.monotonic() - cancel_sent_at) >= 2.5:
+                    elif (_time.monotonic() - cancel_sent_at) >= 2.5 and not forced_terminate:
+                        forced_terminate = True
+                        if job_h:
+                            terminate_job(job_h, 143)
                         kernel32.TerminateProcess(h_proc, 143)
                 if os.path.exists(event_file):
                     with open(event_file, "r", encoding="utf-8", errors="replace") as f:
@@ -417,11 +465,8 @@ class WinTaskController(QObject):
                     for line in chunk.splitlines():
                         self._emit_raw_line(line)
 
-                if not h_proc:
-                    break
                 wait_rc = kernel32.WaitForSingleObject(h_proc, 120)
                 if wait_rc == WAIT_OBJECT_0:
-                    # Flush any remaining lines
                     if os.path.exists(event_file):
                         with open(event_file, "r", encoding="utf-8", errors="replace") as f:
                             f.seek(pos)
@@ -430,9 +475,16 @@ class WinTaskController(QObject):
                     kernel32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code_c))
                     break
         finally:
+            with self._lock:
+                self._uac_handle = None
+                self._uac_job_handle = None
+            if job_h:
+                close_win_handle(job_h)
             if h_proc:
                 kernel32.CloseHandle(h_proc)
 
+        if forced_terminate:
+            return 143, "Opération élevée interrompue après demande d'annulation."
         return int(exit_code_c.value), ""
 
     def run_hash_check(self, file_path: str, expected_hash: str) -> bool:

@@ -273,19 +273,64 @@ def _safe_umount_cleanup(mnt_dir: str) -> None:
             pass
 
 
-def _copy_dir_no_symlinks(src_dir: str, dst_dir: Path) -> None:
-    """Recursively copy driver directory while skipping symlinks to avoid host file leakage."""
+def _copy_dir_no_symlinks(src_dir: str, dst_dir: Path) -> List[str]:
+    """Recursively copy driver directory while skipping symlinks, logging skipped entries, and fsyncing."""
     src_root = Path(os.path.realpath(src_dir))
+    skipped: List[str] = []
     for root, dirs, files in os.walk(src_root, followlinks=False):
-        dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+        _check_cancelled()
+        kept_dirs: List[str] = []
+        for d in dirs:
+            dp = Path(root) / d
+            if dp.is_symlink():
+                rel_d = str(dp.relative_to(src_root))
+                skipped.append(rel_d)
+                emit_log("warn", f"Dossier lien symbolique ignoré (pilotes) : {rel_d}")
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs
         rel = Path(root).relative_to(src_root)
         target_sub = dst_dir / rel
         target_sub.mkdir(parents=True, exist_ok=True)
         for fn in files:
+            _check_cancelled()
             sf = Path(root) / fn
-            if sf.is_symlink() or not sf.is_file():
+            rel_f = str(sf.relative_to(src_root))
+            if sf.is_symlink():
+                skipped.append(rel_f)
+                emit_log("warn", f"Lien symbolique ignoré (pilotes) : {rel_f}")
                 continue
-            shutil.copy2(sf, target_sub / fn)
+            if not sf.is_file():
+                skipped.append(rel_f)
+                emit_log("warn", f"Entrée non régulière ignorée (pilotes) : {rel_f}")
+                continue
+            dst_f = target_sub / fn
+            shutil.copy2(sf, dst_f)
+            try:
+                with open(dst_f, "rb") as _df:
+                    os.fsync(_df.fileno())
+            except OSError:
+                pass
+    if skipped:
+        emit_log("warn", f"{len(skipped)} élément(s) ignoré(s) pendant l’injection des pilotes.")
+    return skipped
+
+
+def _copy_file_with_cancel(src: Path, dst: Path, chunk_size: int = 1024 * 1024) -> int:
+    """Copy a file/image in chunks, aborting immediately on cancel and fsyncing output."""
+    _check_cancelled()
+    copied = 0
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        while True:
+            _check_cancelled()
+            buf = fin.read(chunk_size)
+            if not buf:
+                break
+            fout.write(buf)
+            copied += len(buf)
+        fout.flush()
+        os.fsync(fout.fileno())
+    return copied
 
 
 def _validate_raw_image_fits_device(image_path: str, dev_size_bytes: int) -> None:
@@ -305,7 +350,8 @@ def _write_raw_stream_to_device(
     stage: str = "dd",
     action_label: str = "Écriture DD",
 ) -> None:
-    """Stream raw, .gz, or .xz disk image to block device with accurate progress & fsync."""
+    """Stream raw, .gz, or .xz disk image to block device with cancel checks, progress & fsync."""
+    _check_cancelled()
     _validate_raw_image_fits_device(image_path, dev_size_bytes)
     lower_name = image_path.lower()
     comp_size = max(os.path.getsize(image_path), 1)
@@ -329,6 +375,7 @@ def _write_raw_stream_to_device(
         try:
             with open(device_path, "wb") as fout:
                 while True:
+                    _check_cancelled()
                     buf = stream_ctx.read(chunk_size)
                     if not buf:
                         break
@@ -738,10 +785,7 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         boot_part = part_map["uefi-ntfs"]
         run_cmd(["wipefs", "-a", boot_part], check=False)
         emit_progress(20, "bootloader", "Écriture du chargeur officiel Rufus UEFI:NTFS...")
-        with open(uefi_img, "rb") as fin, open(boot_part, "wb") as fout:
-            shutil.copyfileobj(fin, fout)
-            fout.flush()
-            os.fsync(fout.fileno())
+        _copy_file_with_cancel(uefi_img, Path(boot_part))
 
     # Extract ISO to temporary dir or direct mount ISO -> copy to USB
     tmp_iso_mnt = tempfile.mkdtemp(prefix="bf_iso_")
@@ -783,6 +827,12 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (3.8 Go max)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
             run_cmd(["wimlib-imagex", "split", str(install_wim), str(usb_root / wim_rel_dir / "install.swm"), "3800"])
+            for swm_f in (usb_root / wim_rel_dir).glob("install*.swm"):
+                try:
+                    with open(swm_f, "rb") as _sf:
+                        os.fsync(_sf.fileno())
+                except OSError:
+                    pass
         else:
             copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0)
 
@@ -930,6 +980,7 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         # 1. Remove requested ISOs
         vroot_resolved = vroot.resolve()
         for rel in remove_isos:
+            _check_cancelled()
             norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
             target_file = (vroot_resolved / norm).resolve()
             if target_file != vroot_resolved and target_file.is_relative_to(vroot_resolved) and target_file.is_file():

@@ -803,6 +803,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             if dry_run
             else ("Autorisation requise pour écrire sur la clé..." if self._simple_mode else f"Exécution ({job.get('action')})...")
         )
+        self._btn_cancel.set_sensitive(True)
         self._btn_cancel.set_visible(True)
         self._sync_all_views()
 
@@ -833,9 +834,10 @@ class BootForgeWindow(Adw.ApplicationWindow):
 
     def _cancel_active(self, *_args: Any) -> None:
         self._proc.cancel()
-        self.append_log("warn", "Annulation demandée par l’utilisateur.")
-        self._set_status_badge(t("status_badge_cancelled"), "bf-pill-warn", show_pill=(not self._simple_mode))
-        self._status_msg.set_label(t("status_badge_cancelled"))
+        self.append_log("warn", t("ui_cancelling_requested"))
+        self._set_status_badge(t("status_badge_cancelling"), "bf-pill-warn", show_pill=(not self._simple_mode))
+        self._status_msg.set_label(t("status_badge_cancelling"))
+        self._btn_cancel.set_sensitive(False)
 
     def _set_status_badge(self, text: str, cls: str, show_pill: bool = True) -> None:
         self._status_badge.set_label(text)

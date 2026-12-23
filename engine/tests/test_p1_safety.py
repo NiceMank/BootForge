@@ -176,84 +176,9 @@ class P1CancelAndCloseTests(unittest.TestCase):
 
     @unittest.skipUnless(_HAS_PYQT6, "PyQt6 non disponible dans cet environnement")
     def test_win_uac_cancel_signals_cancel_file_before_terminate(self) -> None:
-        from bootforge_win import backend as win_backend
+        from engine.tests.test_r2_write_cancel import R2WriteCancelTests
 
-        ctrl = win_backend.WinTaskController()
-        seen_cancel_file: list[str] = []
-        cancel_was_set_before_terminate: list[bool] = []
-
-        class FakeShellExecuteInfo:
-            def __init__(self):
-                self.cbSize = 0
-                self.fMask = 0
-                self.hwnd = None
-                self.lpVerb = None
-                self.lpFile = None
-                self.lpParameters = None
-                self.lpDirectory = None
-                self.nShow = 0
-                self.hInstApp = None
-                self.lpIDList = None
-                self.lpClass = None
-                self.hkeyClass = None
-                self.dwHotKey = 0
-                self.hIcon = None
-                self.hProcess = 1234
-
-        class FakeKernel32:
-            def __init__(self):
-                self.calls = 0
-
-            def WaitForSingleObject(self, _h, _ms):
-                self.calls += 1
-                if self.calls == 1:
-                    ctrl.cancel()
-                    return 258  # WAIT_TIMEOUT
-                return 0  # WAIT_OBJECT_0
-
-            def TerminateProcess(self, _h, _code):
-                if seen_cancel_file:
-                    p = seen_cancel_file[0]
-                    try:
-                        cancel_was_set_before_terminate.append(Path(p).read_bytes().startswith(b"1"))
-                    except OSError:
-                        cancel_was_set_before_terminate.append(False)
-                return 1
-
-            def GetExitCodeProcess(self, _h, out_ref):
-                return 1
-
-            def CloseHandle(self, _h):
-                return 1
-
-        class FakeShell32:
-            def ShellExecuteExW(self, sei_ref):
-                # Capture params passed to elevated worker
-                sei = sei_ref._obj if hasattr(sei_ref, "_obj") else sei_ref
-                params = str(getattr(sei, "lpParameters", ""))
-                import re
-
-                m = re.search(r'--cancel-file\s+"([^"]+)"', params)
-                if m:
-                    seen_cancel_file.append(m.group(1))
-                return 1
-
-        fake_windll = mock.MagicMock()
-        fake_windll.shell32 = FakeShell32()
-        fake_windll.kernel32 = FakeKernel32()
-
-        with tempfile.TemporaryDirectory() as td:
-            jf = os.path.join(td, "job.json")
-            ef = os.path.join(td, "ev.jsonl")
-            Path(jf).write_text("{}", encoding="utf-8")
-            with (
-                mock.patch.object(win_backend.ctypes, "windll", fake_windll, create=True),
-                mock.patch.object(win_backend.ctypes, "byref", side_effect=lambda x: x),
-                mock.patch.object(win_backend.ctypes, "Structure", object),
-            ):
-                # Just inspect source contract if Structure patch isn't compatible on Linux
-                src = (ROOT / "bootforge_win" / "backend.py").read_text(encoding="utf-8")
-                self.assertIn("--cancel-file", src, "Elevated UAC worker must receive --cancel-file for cooperative cancel")
+        R2WriteCancelTests("test_win_uac_cancel_exercises_fakes_and_signals_before_terminate").test_win_uac_cancel_exercises_fakes_and_signals_before_terminate()
 
 
 class P1ProcessGroupRelayTests(unittest.TestCase):
