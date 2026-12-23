@@ -96,18 +96,18 @@ class MultiBootWinView(QWidget):
         ca_lay.setContentsMargins(14, 14, 14, 14)
         ca_lay.setSpacing(10)
 
-        self._lbl_act_title = QLabel("1. Que voulez-vous faire sur la clé ?")
+        self._lbl_act_title = QLabel(t("ventoy_s_step1_title"))
         self._lbl_act_title.setObjectName("GroupTitle")
         ca_lay.addWidget(self._lbl_act_title)
 
-        self._lbl_act_desc = QLabel("Placez plusieurs systèmes (Windows, Ubuntu, etc.) sur la même clé USB.")
+        self._lbl_act_desc = QLabel(t("ventoy_s_step1_desc"))
         self._lbl_act_desc.setObjectName("GroupSub")
         ca_lay.addWidget(self._lbl_act_desc)
 
         self._btn_group_act = QButtonGroup(self)
-        self._rad_install = QRadioButton("Préparer une clé multi-systèmes de zéro (efface la clé)")
-        self._rad_apply = QRadioButton("Ajouter ou retirer des systèmes sans tout effacer (synchroniser)")
-        self._rad_update = QRadioButton("Mettre à jour le chargeur Ventoy uniquement (sans toucher aux ISO)")
+        self._rad_install = QRadioButton(t("ventoy_s_opt_fresh"))
+        self._rad_apply = QRadioButton(t("ui_012"))
+        self._rad_update = QRadioButton(t("ventoy_adv_opt_update"))
 
         self._btn_group_act.addButton(self._rad_install)
         self._btn_group_act.addButton(self._rad_apply)
@@ -130,31 +130,31 @@ class MultiBootWinView(QWidget):
         cc_lay.setContentsMargins(14, 14, 14, 14)
         cc_lay.setSpacing(8)
 
-        lbl_c_title = QLabel("Paramètres du conteneur Ventoy")
+        lbl_c_title = QLabel(t("ventoy_card_cont_title"))
         lbl_c_title.setObjectName("GroupTitle")
         cc_lay.addWidget(lbl_c_title)
 
         h_sc = QHBoxLayout()
-        h_sc.addWidget(QLabel("Table de partitions :"))
+        h_sc.addWidget(QLabel(t("ui_116")))
         self._cmb_scheme = QComboBox()
         self._cmb_scheme.addItems(["GPT (UEFI moderne)", "MBR (BIOS hérité / UEFI-CSM)"])
         self._cmb_scheme.currentIndexChanged.connect(lambda: self.refresh_partition_map())
         h_sc.addWidget(self._cmb_scheme, 1)
         cc_lay.addLayout(h_sc)
 
-        self._chk_sb = QCheckBox("Prise en charge Secure Boot (VTOYEFI)")
+        self._chk_sb = QCheckBox(t("ventoy_secureboot_chk"))
         self._chk_sb.setChecked(True)
         self._chk_sb.toggled.connect(lambda: self.refresh_partition_map())
         cc_lay.addWidget(self._chk_sb)
 
         h_lbl = QHBoxLayout()
-        h_lbl.addWidget(QLabel("Nom du volume (exFAT) :"))
+        h_lbl.addWidget(QLabel(t("ventoy_volume_label")))
         self._txt_label = QLineEdit("Ventoy")
         h_lbl.addWidget(self._txt_label, 1)
         cc_lay.addLayout(h_lbl)
 
         h_res = QHBoxLayout()
-        h_res.addWidget(QLabel("Espace réservé en fin de disque (Mo) :"))
+        h_res.addWidget(QLabel(t("ventoy_reserve_label")))
         self._spin_reserve = QSpinBox()
         self._spin_reserve.setRange(0, 16384)
         self._spin_reserve.setSingleStep(256)
@@ -171,31 +171,31 @@ class MultiBootWinView(QWidget):
         cr_lay.setContentsMargins(14, 14, 14, 14)
         cr_lay.setSpacing(8)
 
-        self._lbl_rules_title = QLabel("2. Options pratiques")
+        self._lbl_rules_title = QLabel(t("direct_s_step2_title"))
         self._lbl_rules_title.setObjectName("GroupTitle")
         cr_lay.addWidget(self._lbl_rules_title)
 
-        self._chk_win_simple = QCheckBox("Faciliter l'installation de Windows 11 (contournement TPM / Secure Boot)")
+        self._chk_win_simple = QCheckBox(t("ventoy_s_win11_chk"))
         self._chk_win_simple.setChecked(True)
         cr_lay.addWidget(self._chk_win_simple)
 
         # Advanced options
-        self._chk_win_nro = QCheckBox("Autoriser un compte local Windows 11 (VTOY_WIN11_BYPASS_NRO)")
+        self._chk_win_nro = QCheckBox(t("ventoy_win11_nro_chk"))
         self._chk_win_nro.setChecked(True)
         cr_lay.addWidget(self._chk_win_nro)
 
-        self._chk_tree = QCheckBox("Afficher le menu de démarrage en arborescence")
+        self._chk_tree = QCheckBox(t("ventoy_tree_chk"))
         self._chk_tree.setChecked(False)
         cr_lay.addWidget(self._chk_tree)
 
-        self._chk_filter = QCheckBox("Masquer les fichiers cachés (._*)")
+        self._chk_filter = QCheckBox(t("ventoy_filter_chk"))
         self._chk_filter.setChecked(True)
         cr_lay.addWidget(self._chk_filter)
 
         self._row_timeout = QWidget()
         h_to = QHBoxLayout(self._row_timeout)
         h_to.setContentsMargins(0, 0, 0, 0)
-        h_to.addWidget(QLabel("Délai de démarrage automatique (sec) :"))
+        h_to.addWidget(QLabel(t("ventoy_timeout_label")))
         self._spin_timeout = QSpinBox()
         self._spin_timeout.setRange(0, 120)
         self._spin_timeout.setValue(0)
@@ -218,9 +218,9 @@ class MultiBootWinView(QWidget):
 
         v_qt = QVBoxLayout()
         v_qt.setSpacing(2)
-        self._lbl_q_title = QLabel("3. Systèmes à mettre sur la clé")
+        self._lbl_q_title = QLabel(t("ventoy_s_step3_title"))
         self._lbl_q_title.setObjectName("GroupTitle")
-        self._lbl_q_desc = QLabel("Ajoutez un ou plusieurs fichiers .iso (Windows, Ubuntu, Mint...).")
+        self._lbl_q_desc = QLabel(t("ventoy_s_step3_desc"))
         self._lbl_q_desc.setObjectName("GroupSub")
         v_qt.addWidget(self._lbl_q_title)
         v_qt.addWidget(self._lbl_q_desc)
@@ -229,17 +229,17 @@ class MultiBootWinView(QWidget):
         h_q_acts = QHBoxLayout()
         h_q_acts.setSpacing(8)
 
-        self._btn_read_usb = QPushButton("Lire la clé")
+        self._btn_read_usb = QPushButton(t("ventoy_btn_read"))
         self._btn_read_usb.clicked.connect(lambda: self._read_usb_state(notify=True))
         h_q_acts.addWidget(self._btn_read_usb)
 
-        self._btn_json = QPushButton("Aperçu JSON")
+        self._btn_json = QPushButton(t("ventoy_btn_json"))
         self._btn_json.clicked.connect(self._open_json_preview)
         h_q_acts.addWidget(self._btn_json)
 
         h_q_acts.addStretch()
 
-        self._btn_add_iso = QPushButton("+ Ajouter un fichier")
+        self._btn_add_iso = QPushButton(t("ui_001"))
         self._btn_add_iso.setObjectName("PrimaryBtn")
         self._btn_add_iso.clicked.connect(self._browse_isos)
         h_q_acts.addWidget(self._btn_add_iso)
@@ -285,11 +285,11 @@ class MultiBootWinView(QWidget):
         self._lbl_action_hint.setObjectName("Muted")
         h_foot.addWidget(self._lbl_action_hint, 1)
 
-        self._btn_dry = QPushButton("Simuler (dry-run)")
+        self._btn_dry = QPushButton(t("direct_btn_dry"))
         self._btn_dry.clicked.connect(lambda: self._trigger_ventoy(dry_run=True))
         h_foot.addWidget(self._btn_dry)
 
-        self._btn_run = QPushButton("Préparer la clé")
+        self._btn_run = QPushButton(t("ventoy_btn_run_simple"))
         self._btn_run.setObjectName("PrimaryBtn")
         self._btn_run.clicked.connect(lambda: self._trigger_ventoy(dry_run=False))
         h_foot.addWidget(self._btn_run)
@@ -643,13 +643,13 @@ class MultiBootWinView(QWidget):
         self._btn_read_usb.setEnabled(bool(dev and dev.get("ventoy_detected")) and not busy)
 
         if busy:
-            self._lbl_action_hint.setText("Opération en cours...")
+            self._lbl_action_hint.setText(t("app_busy"))
         elif not dev:
             self._lbl_action_hint.setText("Branchez une clé USB pour commencer." if self._simple_mode else "Sélectionnez un périphérique USB cible ci-dessus.")
         elif dev.get("is_system_disk"):
-            self._lbl_action_hint.setText("Disque système protégé : écriture bloquée.")
+            self._lbl_action_hint.setText(t("ui_044"))
         elif not has_actions:
-            self._lbl_action_hint.setText("Ajoutez au moins une image ISO à copier.")
+            self._lbl_action_hint.setText(t("ui_013"))
         else:
             add_cnt = sum(1 for e in self._entries if not e.get("on_usb"))
             if self._action_mode == "ventoy_install":
@@ -698,8 +698,8 @@ class MultiBootWinView(QWidget):
         if self._action_mode == "ventoy_install":
             dlg = ConfirmDestroyDialog(
                 device=dev,
-                operation_title="Installation complète de Ventoy Multi-Boot",
-                detail_msg="Toutes les données présentes sur la clé seront définitivement effacées pour créer les partitions Ventoy.",
+                operation_title=t("ui_074"),
+                detail_msg=t("ui_121"),
                 on_confirmed=_confirm_and_start,
                 simple_mode=self._simple_mode,
                 parent=self,

@@ -914,7 +914,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             disp = Gdk.Display.get_default()
             if disp:
                 disp.get_clipboard().set(txt)
-            self.show_toast("Journal copié.")
+            self.show_toast(t("ui_077"))
 
     def _clear_logs(self, *_args: Any) -> None:
         self._log_view.get_buffer().set_text("")

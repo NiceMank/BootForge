@@ -155,7 +155,7 @@ class BootForgeMainWindow(QMainWindow):
 
         # Nav Tabs
         self._nav_tabs = []
-        self._btn_tab_direct = QPushButton("Créer une clé")
+        self._btn_tab_direct = QPushButton(t("nav_direct_simple"))
         self._btn_tab_direct.setObjectName("NavTab")
         self._btn_tab_direct.setCheckable(True)
         self._btn_tab_direct.setChecked(True)
@@ -163,21 +163,21 @@ class BootForgeMainWindow(QMainWindow):
         th_lay.addWidget(self._btn_tab_direct)
         self._nav_tabs.append(self._btn_tab_direct)
 
-        self._btn_tab_ventoy = QPushButton("Multi-systèmes")
+        self._btn_tab_ventoy = QPushButton(t("nav_ventoy_simple"))
         self._btn_tab_ventoy.setObjectName("NavTab")
         self._btn_tab_ventoy.setCheckable(True)
         self._btn_tab_ventoy.clicked.connect(lambda: self._switch_tab(1))
         th_lay.addWidget(self._btn_tab_ventoy)
         self._nav_tabs.append(self._btn_tab_ventoy)
 
-        self._btn_tab_toolbox = QPushButton("Réparer")
+        self._btn_tab_toolbox = QPushButton(t("nav_toolbox_simple"))
         self._btn_tab_toolbox.setObjectName("NavTab")
         self._btn_tab_toolbox.setCheckable(True)
         self._btn_tab_toolbox.clicked.connect(lambda: self._switch_tab(2))
         th_lay.addWidget(self._btn_tab_toolbox)
         self._nav_tabs.append(self._btn_tab_toolbox)
 
-        self._btn_tab_catalog = QPushButton("Télécharger")
+        self._btn_tab_catalog = QPushButton(t("nav_catalog_simple"))
         self._btn_tab_catalog.setObjectName("NavTab")
         self._btn_tab_catalog.setCheckable(True)
         self._btn_tab_catalog.clicked.connect(lambda: self._switch_tab(3))
@@ -189,14 +189,14 @@ class BootForgeMainWindow(QMainWindow):
         # Mode Selector [ Simple | Avancé ]
         h_mode = QHBoxLayout()
         h_mode.setSpacing(0)
-        self._btn_mode_simple = QPushButton("Simple")
+        self._btn_mode_simple = QPushButton(t("mode_simple"))
         self._btn_mode_simple.setObjectName("ModeBtnLeft")
         self._btn_mode_simple.setCheckable(True)
         self._btn_mode_simple.setChecked(True)
         self._btn_mode_simple.clicked.connect(lambda: self.set_simple_mode(True))
         h_mode.addWidget(self._btn_mode_simple)
 
-        self._btn_mode_adv = QPushButton("Avancé")
+        self._btn_mode_adv = QPushButton(t("mode_advanced"))
         self._btn_mode_adv.setObjectName("ModeBtnRight")
         self._btn_mode_adv.setCheckable(True)
         self._btn_mode_adv.clicked.connect(lambda: self.set_simple_mode(False))
@@ -645,7 +645,7 @@ class BootForgeMainWindow(QMainWindow):
 
     def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> None:
         if self._task_ctrl.is_busy():
-            self.show_toast("Une opération est déjà en cours.")
+            self.show_toast(t("app_job_busy"))
             return
 
         self._progress_bar.setVisible(True)
@@ -653,7 +653,7 @@ class BootForgeMainWindow(QMainWindow):
         self._progress_bar.setValue(2)
         self._lbl_pct.setText("2 %")
         self._lbl_status_badge.setText(t("status_badge_sim") if dry_run else t("status_badge_running"))
-        self._lbl_status_msg.setText("Préparation de l'opération...")
+        self._lbl_status_msg.setText(t("ui_104"))
         self._btn_cancel.setVisible(True)
 
         self._task_ctrl.run_engine_job(job, dry_run)
@@ -698,7 +698,7 @@ class BootForgeMainWindow(QMainWindow):
             self._progress_bar.setValue(100)
             self._lbl_pct.setText("100 %")
             self._lbl_status_badge.setText(t("status_badge_done"))
-            self.show_toast("Opération terminée avec succès !", level="success")
+            self.show_toast(t("ui_093"), level="success")
         else:
             self._lbl_status_badge.setText(t("status_badge_error"))
             self.show_toast(f"Échec de l'opération : {err_msg or f'Code {exit_code}'}", level="error")
@@ -747,7 +747,7 @@ class BootForgeMainWindow(QMainWindow):
 
     def _copy_logs(self) -> None:
         QApplication.clipboard().setText(self._txt_console.toPlainText())
-        self.show_toast("Journal copié.", level="success")
+        self.show_toast(t("ui_077"), level="success")
 
     def _clear_logs(self) -> None:
         self._txt_console.clear()

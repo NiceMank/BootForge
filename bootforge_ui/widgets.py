@@ -86,7 +86,7 @@ class PartitionMapWidget(Gtk.Box):
         self._legend_box.set_row_spacing(4)
         self.append(self._legend_box)
 
-        self.set_layout([], title="Schéma de partitionnement cible", badge="GPT")
+        self.set_layout([], title=t("ui_111"), badge="GPT")
 
     def set_layout(self, segments: List[Dict[str, Any]], title: str = "", badge: str = "") -> None:
         self._segments = list(segments or [])
@@ -239,7 +239,7 @@ class WinTweaksDialog(Adw.Dialog):
 
     def __init__(self, initial_options: Dict[str, Any], on_apply: Callable[[Dict[str, Any]], None]) -> None:
         super().__init__()
-        self.set_title("Paramètres Windows 11 (autounattend.xml)")
+        self.set_title(t("ui_096"))
         self.set_content_width(680)
         self.set_content_height(660)
 
@@ -253,7 +253,7 @@ class WinTweaksDialog(Adw.Dialog):
         self._switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(self._switcher)
 
-        self._apply_btn = Gtk.Button(label="Valider")
+        self._apply_btn = Gtk.Button(label=t("dialog_save_btn"))
         self._apply_btn.add_css_class("suggested-action")
         self._apply_btn.connect("clicked", self._handle_save)
         header.pack_end(self._apply_btn)
@@ -273,50 +273,50 @@ class WinTweaksDialog(Adw.Dialog):
         )
         self._sw_enabled = Adw.SwitchRow(
             use_markup=False,
-            title="Activer le fichier autounattend.xml",
-            subtitle="Désactivez pour copier l’image Windows d’origine sans modification",
+            title=t("ui_007"),
+            subtitle=t("ui_052"),
         )
         self._sw_enabled.set_active(bool(self._opts.get("enabled", True)))
 
         self._sw_hw = Adw.SwitchRow(
             use_markup=False,
-            title="Ignorer TPM 2.0, Secure Boot, RAM et CPU",
-            subtitle="Permet d’installer Windows 11 sur des PC non compatibles",
+            title=t("ui_073"),
+            subtitle=t("ui_101"),
         )
         self._sw_hw.set_active(bool(self._opts.get("bypass_tpm_secureboot_ram", True)))
 
         self._sw_nro = Adw.SwitchRow(
             use_markup=False,
-            title="Autoriser l’installation sans compte Microsoft",
-            subtitle="Active l’installation hors ligne avec un compte local",
+            title=t("ui_026"),
+            subtitle=t("ui_006"),
         )
         self._sw_nro.set_active(bool(self._opts.get("bypass_microsoft_account", True)))
 
         self._sw_bitlocker = Adw.SwitchRow(
             use_markup=False,
-            title="Désactiver le chiffrement BitLocker automatique",
-            subtitle="Évite le chiffrement du disque dès le premier démarrage",
+            title=t("ui_049"),
+            subtitle=t("ui_125"),
         )
         self._sw_bitlocker.set_active(bool(self._opts.get("disable_bitlocker", True)))
 
         self._sw_telemetry = Adw.SwitchRow(
             use_markup=False,
-            title="Désactiver les questions de confidentialité",
-            subtitle="Passe les écrans de suivi et le CLUF au démarrage",
+            title=t("ui_051"),
+            subtitle=t("ui_098"),
         )
         self._sw_telemetry.set_active(bool(self._opts.get("disable_telemetry", True)))
 
         self._sw_bloat = Adw.SwitchRow(
             use_markup=False,
-            title="Désactiver les applications suggérées et Copilot",
-            subtitle="Empêche l’installation automatique d’applications promotionnelles",
+            title=t("ui_050"),
+            subtitle=t("ui_055"),
         )
         self._sw_bloat.set_active(bool(self._opts.get("disable_consumer_bloat", False)))
 
         self._sw_key = Adw.SwitchRow(
             use_markup=False,
-            title="Passer la saisie de clé de produit",
-            subtitle="La licence pourra être activée après l’installation",
+            title=t("ui_099"),
+            subtitle=t("ui_078"),
         )
         self._sw_key.set_active(bool(self._opts.get("skip_product_key", True)))
 
@@ -338,12 +338,12 @@ class WinTweaksDialog(Adw.Dialog):
         )
         self._sw_local = Adw.SwitchRow(
             use_markup=False,
-            title="Créer un compte administrateur local",
-            subtitle="Aucune connexion Internet requise à la fin de l’installation",
+            title=t("ui_042"),
+            subtitle=t("ui_025"),
         )
         self._sw_local.set_active(bool(self._opts.get("create_local_account", False)))
 
-        self._entry_user = Adw.EntryRow(title="Nom d’utilisateur")
+        self._entry_user = Adw.EntryRow(title=t("ui_089"))
         self._entry_user.set_text(str(self._opts.get("local_username") or "Utilisateur"))
 
         self._entry_pass = Adw.PasswordEntryRow(title="Mot de passe (optionnel)")
@@ -391,13 +391,13 @@ class WinTweaksDialog(Adw.Dialog):
         xml_box.set_margin_end(14)
 
         xml_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        xml_hint = Gtk.Label(label="Contenu qui sera écrit dans autounattend.xml :", xalign=0)
+        xml_hint = Gtk.Label(label=t("ui_039"), xalign=0)
         xml_hint.add_css_class("caption")
         xml_hint.add_css_class("dim-label")
         xml_hint.set_hexpand(True)
         xml_bar.append(xml_hint)
 
-        copy_btn = make_icon_button("Copier", "edit-copy-symbolic")
+        copy_btn = make_icon_button(t("toolbox_btn_copy"), "edit-copy-symbolic")
         copy_btn.connect("clicked", self._copy_xml)
         xml_bar.append(copy_btn)
         xml_box.append(xml_bar)

@@ -136,8 +136,8 @@ class DirectFlashView(Gtk.Box):
         drop_box.add_controller(drop_target)
         self._grp_iso.add(drop_box)
 
-        self._iso_entry = Adw.EntryRow(use_markup=False, title="Chemin complet du fichier")
-        self._analyze_btn = Gtk.Button(label="Analyser")
+        self._iso_entry = Adw.EntryRow(use_markup=False, title=t("ui_030"))
+        self._analyze_btn = Gtk.Button(label=t("direct_btn_analyze"))
         self._analyze_btn.set_valign(Gtk.Align.CENTER)
         self._analyze_btn.connect("clicked", lambda *_: self.inspect_iso_path(self._iso_entry.get_text().strip()))
         self._iso_entry.add_suffix(self._analyze_btn)
@@ -147,11 +147,11 @@ class DirectFlashView(Gtk.Box):
 
         self._row_detected = Adw.ActionRow(
             use_markup=False,
-            title="Fichier sélectionné",
-            subtitle="Aucun fichier choisi pour l’instant",
+            title=t("ui_066"),
+            subtitle=t("ui_024"),
         )
         self._row_detected.set_icon_name("computer-symbolic")
-        self._badge_os = Gtk.Label(label="En attente")
+        self._badge_os = Gtk.Label(label=t("ui_056"))
         self._badge_os.add_css_class("bf-status-pill")
         self._badge_os.add_css_class("bf-pill-neutral")
         self._badge_os.set_valign(Gtk.Align.CENTER)
@@ -160,8 +160,8 @@ class DirectFlashView(Gtk.Box):
 
         self._row_boot_note = Adw.ActionRow(
             use_markup=False,
-            title="Méthode d’amorçage détectée",
-            subtitle="UEFI:NTFS, découpe FAT32 ou mode DD sélectionné automatiquement.",
+            title=t("ui_085"),
+            subtitle=t("ui_122"),
         )
         self._row_boot_note.set_icon_name("emblem-system-symbolic")
         self._grp_iso.add(self._row_boot_note)
@@ -174,17 +174,17 @@ class DirectFlashView(Gtk.Box):
         )
         self._drv_row = Adw.ActionRow(
             use_markup=False,
-            title="Dossier de pilotes (.inf)",
-            subtitle="Aucun dossier sélectionné",
+            title=t("ui_045"),
+            subtitle=t("ui_022"),
         )
         self._drv_row.set_icon_name("folder-open-symbolic")
-        self._drv_clear_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Effacer")
+        self._drv_clear_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=t("bar_journal_clear"))
         self._drv_clear_btn.add_css_class("flat")
         self._drv_clear_btn.set_valign(Gtk.Align.CENTER)
         self._drv_clear_btn.set_visible(False)
         self._drv_clear_btn.connect("clicked", lambda *_: self._set_driver_dir(""))
 
-        drv_pick_btn = Gtk.Button(label="Choisir...")
+        drv_pick_btn = Gtk.Button(label=t("ui_035"))
         drv_pick_btn.set_valign(Gtk.Align.CENTER)
         drv_pick_btn.connect("clicked", self._pick_driver_folder)
         self._drv_row.add_suffix(self._drv_clear_btn)
@@ -232,7 +232,7 @@ class DirectFlashView(Gtk.Box):
         self._combo_fs.connect("notify::selected", lambda *_: self._sync_ui_state())
         self._grp_fmt.add(self._combo_fs)
 
-        self._entry_label = Adw.EntryRow(use_markup=False, title="Nom de la clé")
+        self._entry_label = Adw.EntryRow(use_markup=False, title=t("direct_s_label_title"))
         self._entry_label.set_text("BOOTFORGE")
         self._entry_label.connect("changed", lambda *_: self._update_label_badge())
         self._lbl_sanitized = Gtk.Label(label="BOOTFORGE")
@@ -245,8 +245,8 @@ class DirectFlashView(Gtk.Box):
 
         self._sw_quick = Adw.SwitchRow(
             use_markup=False,
-            title="Formatage rapide",
-            subtitle="Recommandé pour préparer la clé rapidement",
+            title=t("ui_070"),
+            subtitle=t("ui_108"),
         )
         self._sw_quick.set_active(True)
         self._grp_fmt.add(self._sw_quick)
@@ -256,8 +256,8 @@ class DirectFlashView(Gtk.Box):
         self._grp_win = Adw.PreferencesGroup()
         self._sw_win_simple = Adw.SwitchRow(
             use_markup=False,
-            title="Installer Windows 11 sans blocage",
-            subtitle="Désactive la vérification TPM 2.0, Secure Boot et évite le compte Microsoft obligatoire",
+            title=t("ui_075"),
+            subtitle=t("ui_048"),
         )
         self._sw_win_simple.set_active(True)
         self._sw_win_simple.connect("notify::active", self._on_simple_win_toggled)
@@ -265,8 +265,8 @@ class DirectFlashView(Gtk.Box):
 
         self._row_win_tweaks = Adw.ActionRow(
             use_markup=False,
-            title="Options Windows (XML)",
-            subtitle="Contournement TPM, compte local, BitLocker, télémétrie",
+            title=t("ui_090"),
+            subtitle=t("ui_040"),
         )
         self._row_win_tweaks.set_icon_name("security-high-symbolic")
         self._badge_win_count = Gtk.Label(label="6 actives")
@@ -282,8 +282,8 @@ class DirectFlashView(Gtk.Box):
 
         self._win_tip_row = Adw.ActionRow(
             use_markup=False,
-            title="Conseil lors de l’installation",
-            subtitle="Débranchez si possible les autres disques pendant l’installation Windows.",
+            title=t("ui_037"),
+            subtitle=t("ui_046"),
         )
         self._win_tip_row.set_icon_name("dialog-information-symbolic")
         self._grp_win.add(self._win_tip_row)
@@ -464,7 +464,7 @@ class DirectFlashView(Gtk.Box):
             self._iso_gen += 1
             self._iso_path = new_path
             self._iso_info = None
-            self._badge_os.set_label("En attente")
+            self._badge_os.set_label(t("ui_056"))
             self._refresh_detected_summary()
         self._sync_action_sensitivity()
 
@@ -477,7 +477,7 @@ class DirectFlashView(Gtk.Box):
         return False
 
     def _pick_iso_file(self, *_args: Any) -> None:
-        dlg = Gtk.FileDialog(title="Choisir un fichier système (.iso ou .img)")
+        dlg = Gtk.FileDialog(title=t("ui_033"))
         ff = Gtk.FileFilter()
         ff.set_name("Images bootables (ISO, IMG, RAW, VHD)")
         for pat in ("*.iso", "*.ISO", "*.img", "*.IMG", "*.raw", "*.vhd", "*.vhdx", "*.gz", "*.xz"):
@@ -505,7 +505,7 @@ class DirectFlashView(Gtk.Box):
         self._drv_clear_btn.set_visible(bool(path))
 
     def _pick_driver_folder(self, *_args: Any) -> None:
-        dlg = Gtk.FileDialog(title="Choisir le dossier de pilotes ($WinPEDriver$)")
+        dlg = Gtk.FileDialog(title=t("ui_032"))
         win = self.get_root()
         assert isinstance(win, Gtk.Window)
 
@@ -528,7 +528,7 @@ class DirectFlashView(Gtk.Box):
         self._iso_path = path
         self._iso_info = None
         self._analyze_btn.set_sensitive(False)
-        self._row_detected.set_subtitle("Analyse du fichier en cours...")
+        self._row_detected.set_subtitle(t("ui_015"))
         self._on_log("info", f"Analyse de l’image : {path}")
 
         def _do() -> Dict[str, Any]:
@@ -551,7 +551,7 @@ class DirectFlashView(Gtk.Box):
             self._analyze_btn.set_sensitive(True)
             self._iso_info = None
             self._row_detected.set_subtitle(f"Impossible de lire ce fichier : {msg}")
-            self._badge_os.set_label("Erreur")
+            self._badge_os.set_label(t("ui_057"))
             self._on_toast(msg)
             self._sync_ui_state()
 
@@ -571,7 +571,7 @@ class DirectFlashView(Gtk.Box):
             self._row_detected.set_title(f"{info.get('filename', '')}")
             self._row_detected.set_subtitle(f"{os_lbl} · {format_bytes(info.get('size_bytes', 0))}")
         else:
-            self._row_detected.set_title("Système détecté")
+            self._row_detected.set_title(t("ui_113"))
             self._row_detected.set_subtitle(
                 f"{info.get('filename', '')} · {format_bytes(info.get('size_bytes', 0))} · {info.get('architecture', '')}"
             )
@@ -697,11 +697,11 @@ class DirectFlashView(Gtk.Box):
             uefi_ntfs=(fs in ("ntfs", "exfat")),
         )
         badge = "DD RAW" if write_mode == "dd" else f"{scheme.upper()} · UEFI"
-        self._part_map.set_layout(segs, title="Partitions prévues sur la clé USB", badge=badge)
+        self._part_map.set_layout(segs, title=t("ui_097"), badge=badge)
 
     def _update_win_badge(self) -> None:
         if not self._win_tweaks.get("enabled", True):
-            self._badge_win_count.set_label("Désactivé")
+            self._badge_win_count.set_label(t("ui_053"))
             return
         keys = (
             "bypass_tpm_secureboot_ram",
@@ -724,7 +724,7 @@ class DirectFlashView(Gtk.Box):
             finally:
                 self._syncing_controls = False
             self._update_win_badge()
-            self._on_toast("Paramètres Windows (autounattend.xml) enregistrés.")
+            self._on_toast(t("ui_095"))
 
         dlg = WinTweaksDialog(self._win_tweaks, _applied)
         dlg.present(self)
@@ -814,7 +814,7 @@ class DirectFlashView(Gtk.Box):
         if not dev or dev.get("is_system_disk"):
             return
         if not self._iso_path or not os.path.isfile(self._iso_path):
-            self._on_toast("Fichier introuvable.")
+            self._on_toast(t("ui_065"))
             return
 
         expected_id = build_device_identity(dev)

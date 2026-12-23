@@ -82,8 +82,8 @@ class MultiBootView(Gtk.Box):
 
         self._row_update = Adw.ActionRow(
             use_markup=False,
-            title="Mettre à jour Ventoy uniquement",
-            subtitle="Actualise le chargeur VTOYEFI sans toucher aux images ISO déjà copiées",
+            title=t("ui_083"),
+            subtitle=t("ui_008"),
         )
         self._row_update.add_prefix(self._rad_update)
         self._row_update.set_activatable_widget(self._rad_update)
@@ -110,20 +110,20 @@ class MultiBootView(Gtk.Box):
 
         self._sw_sb = Adw.SwitchRow(
             use_markup=False,
-            title="Prise en charge Secure Boot (VTOYEFI)",
-            subtitle="Recommandé pour démarrer sur les ordinateurs UEFI récents",
+            title=t("ventoy_secureboot_chk"),
+            subtitle=t("ui_107"),
         )
         self._sw_sb.set_active(True)
         self._grp_cont.add(self._sw_sb)
 
-        self._entry_label = Adw.EntryRow(use_markup=False, title="Nom du volume (exFAT)")
+        self._entry_label = Adw.EntryRow(use_markup=False, title=t("ui_088"))
         self._entry_label.set_text("Ventoy")
         self._grp_cont.add(self._entry_label)
 
         self._spin_reserve = Adw.SpinRow.new_with_range(0, 16384, 256)
         self._spin_reserve.set_use_markup(False)
-        self._spin_reserve.set_title("Espace non alloué en fin de clé (Mio)")
-        self._spin_reserve.set_subtitle("0 = utiliser toute la capacité de la clé")
+        self._spin_reserve.set_title(t("ui_059"))
+        self._spin_reserve.set_subtitle(t("ui_002"))
         self._spin_reserve.set_value(0)
         self._spin_reserve.connect("notify::value", lambda *_: self.refresh_partition_map())
         self._grp_cont.add(self._spin_reserve)
@@ -134,8 +134,8 @@ class MultiBootView(Gtk.Box):
 
         self._sw_win_simple = Adw.SwitchRow(
             use_markup=False,
-            title="Faciliter l’installation de Windows 11",
-            subtitle="Évite les blocages matériels (TPM / Secure Boot) et l’obligation de compte Microsoft",
+            title=t("ui_062"),
+            subtitle=t("ui_126"),
         )
         self._sw_win_simple.set_active(True)
         self._sw_win_simple.connect("notify::active", self._on_simple_win_toggled)
@@ -143,7 +143,7 @@ class MultiBootView(Gtk.Box):
 
         self._sw_win_hw = Adw.SwitchRow(
             use_markup=False,
-            title="Ignorer TPM 2.0, Secure Boot et RAM",
+            title=t("ui_072"),
             subtitle="VTOY_WIN11_BYPASS_CHECK dans ventoy.json",
         )
         self._sw_win_hw.set_active(True)
@@ -151,7 +151,7 @@ class MultiBootView(Gtk.Box):
 
         self._sw_win_nro = Adw.SwitchRow(
             use_markup=False,
-            title="Autoriser un compte local Windows 11",
+            title=t("ui_027"),
             subtitle="VTOY_WIN11_BYPASS_NRO dans ventoy.json",
         )
         self._sw_win_nro.set_active(True)
@@ -159,18 +159,18 @@ class MultiBootView(Gtk.Box):
 
         self._sw_tree = Adw.SwitchRow(
             use_markup=False,
-            title="Afficher le menu en arborescence",
+            title=t("ui_009"),
             subtitle="VTOY_DEFAULT_MENU_MODE (TreeView)",
         )
         self._sw_filter = Adw.SwitchRow(
             use_markup=False,
-            title="Masquer les fichiers cachés (._*)",
+            title=t("ventoy_filter_chk"),
             subtitle="VTOY_FILT_DOT_UNDERSCORE_FILE",
         )
         self._sw_filter.set_active(True)
         self._spin_timeout = Adw.SpinRow.new_with_range(0, 120, 5)
         self._spin_timeout.set_use_markup(False)
-        self._spin_timeout.set_title("Délai de démarrage automatique (s)")
+        self._spin_timeout.set_title(t("ui_047"))
         self._spin_timeout.set_subtitle("0 = attendre le choix manuel au menu")
         self._spin_timeout.set_value(0)
 
@@ -198,10 +198,10 @@ class MultiBootView(Gtk.Box):
         self._btn_read_usb = make_icon_button(t("ventoy_btn_read_usb"), "view-refresh-symbolic")
         self._btn_read_usb.connect("clicked", lambda *_: self._read_usb_state(notify=True))
 
-        self._btn_json = make_icon_button("Aperçu JSON", "utilities-terminal-symbolic")
+        self._btn_json = make_icon_button(t("ventoy_btn_json"), "utilities-terminal-symbolic")
         self._btn_json.connect("clicked", self._open_json_preview)
 
-        self._btn_add = make_icon_button("Ajouter", "list-add-symbolic", ("suggested-action",))
+        self._btn_add = make_icon_button(t("ui_010"), "list-add-symbolic", ("suggested-action",))
         self._btn_add.connect("clicked", self._pick_isos)
 
         qbtn_row.append(self._btn_read_usb)
@@ -471,7 +471,7 @@ class MultiBootView(Gtk.Box):
         self._part_map.set_layout(segs, title="Partitions Ventoy (exFAT + VTOYEFI)", badge=badge)
 
     def _pick_isos(self, *_args: Any) -> None:
-        dlg = Gtk.FileDialog(title="Ajouter des fichiers .iso ou .img")
+        dlg = Gtk.FileDialog(title=t("ui_011"))
         ff = Gtk.FileFilter()
         ff.set_name("Images disque (ISO, IMG, WIM, VHD)")
         for pat in ("*.iso", "*.ISO", "*.img", "*.IMG", "*.wim", "*.vhd", "*.vhdx"):
@@ -675,8 +675,8 @@ class MultiBootView(Gtk.Box):
                 if self._simple_mode:
                     win_sw = Adw.SwitchRow(
                         use_markup=False,
-                        title="Faciliter l’installation Windows",
-                        subtitle="Évite les blocages matériels et le compte Microsoft obligatoire",
+                        title=t("ui_061"),
+                        subtitle=t("ui_127"),
                     )
                     win_sw.set_active(entry.get("unattend_profile", "bypass") != "none")
                     win_sw.connect(
@@ -711,7 +711,7 @@ class MultiBootView(Gtk.Box):
                 if self._simple_mode:
                     spin_gb = Adw.SpinRow.new_with_range(0, 16, 1)
                     spin_gb.set_use_markup(False)
-                    spin_gb.set_title("Espace pour garder vos fichiers (Go)")
+                    spin_gb.set_title(t("ui_060"))
                     spin_gb.set_subtitle(entry.get("existing_persist") or "0 = démarrage classique sans sauvegarde")
                     spin_gb.set_value(round(float(entry.get("persist_mb", 0)) / 1024.0))
                     spin_gb.connect(
@@ -835,19 +835,19 @@ class MultiBootView(Gtk.Box):
         txt = json.dumps(doc, indent=2, ensure_ascii=False)
 
         dlg = Adw.Dialog()
-        dlg.set_title("Aperçu /ventoy/ventoy.json")
+        dlg.set_title(t("dialog_json_title"))
         dlg.set_content_width(600)
         dlg.set_content_height(520)
 
         toolbar = Adw.ToolbarView()
         hdr = Adw.HeaderBar()
-        cp = make_icon_button("Copier", "edit-copy-symbolic")
+        cp = make_icon_button(t("toolbox_btn_copy"), "edit-copy-symbolic")
 
         def _copy(*_a: Any) -> None:
             disp = Gdk.Display.get_default()
             if disp:
                 disp.get_clipboard().set(txt)
-            self._on_toast("Configuration copiée.")
+            self._on_toast(t("ui_036"))
 
         cp.connect("clicked", _copy)
         hdr.pack_end(cp)
