@@ -44,11 +44,13 @@ from engine.disk_utils import (
 )
 from engine.iso_inspector import compute_hashes, inspect_image
 from engine.net_security import GITHUB_ALLOWED_HOSTS, download_https_atomic
+import atexit as _atexit
 from engine.proc_control import (
     get_global_registry,
     is_cancel_file_triggered,
     popen_new_group_kwargs,
     terminate_process_tree,
+    terminate_untracked_descendants,
 )
 from engine.unattend_builder import build_autounattend_xml
 from engine.ventoy_manager import (
@@ -72,6 +74,34 @@ _STOP_SIGNAL_NUM = 0
 _STOP_WAKE_R: Optional[int] = None
 _STOP_WAKE_W: Optional[int] = None
 _STOP_REAPER_STARTED = False
+_STOP_CLEANUP_ACTIVE = False
+_STOP_CLEANUP_DONE = False
+
+
+def _reap_all_children_on_stop(grace_sec: float = 0.8, kill_wait_sec: float = 2.0) -> None:
+    """Synchronously terminate all registered child groups and untracked POSIX descendants before exit."""
+    global _STOP_CLEANUP_ACTIVE, _STOP_CLEANUP_DONE
+    if _STOP_CLEANUP_ACTIVE:
+        return
+    _STOP_CLEANUP_ACTIVE = True
+    try:
+        _PROC_REGISTRY.terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
+        terminate_untracked_descendants(
+            grace_sec=min(grace_sec, 0.35),
+            kill_wait_sec=kill_wait_sec,
+            force_kill_check=lambda: _PROC_REGISTRY._force_kill,
+        )
+        _STOP_CLEANUP_DONE = True
+    finally:
+        _STOP_CLEANUP_ACTIVE = False
+
+
+def _atexit_reap_on_stop() -> None:
+    if _STOP_SIGNAL_NUM and not _STOP_CLEANUP_DONE:
+        _reap_all_children_on_stop(grace_sec=0.5, kill_wait_sec=2.0)
+
+
+_atexit.register(_atexit_reap_on_stop)
 
 
 def _ensure_stop_reaper() -> None:
@@ -98,7 +128,7 @@ def _ensure_stop_reaper() -> None:
                         os.read(_STOP_WAKE_R, 64)
                     except OSError:
                         pass
-                    _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+                    _PROC_REGISTRY.terminate_all(grace_sec=0.8, kill_wait_sec=2.0)
                     return
             except OSError:
                 return
@@ -125,8 +155,15 @@ def _check_cancelled() -> None:
 
 
 def _handle_stop_signal(signum: int, _frame: Any) -> None:
-    """Async-signal-safe handler: NO locks, NO sleeps, NO subprocess calls."""
+    """Async-signal-safe handler: NO locks, NO sleeps, NO subprocess calls.
+
+    On a second signal while unwinding/cleaning up, accelerates SIGKILL via lock-free flag
+    instead of raising a second SystemExit that would abort child termination.
+    """
     global _STOP_SIGNAL_NUM
+    if _STOP_CLEANUP_ACTIVE or _STOP_SIGNAL_NUM:
+        _PROC_REGISTRY.request_force_kill()
+        return
     _STOP_SIGNAL_NUM = int(signum)
     if _STOP_WAKE_W is not None:
         try:
@@ -1343,6 +1380,10 @@ def execute_job_file(job_path: str, dry_run: bool = False) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    global _STOP_SIGNAL_NUM, _STOP_CLEANUP_ACTIVE, _STOP_CLEANUP_DONE
+    _STOP_SIGNAL_NUM = 0
+    _STOP_CLEANUP_ACTIVE = False
+    _STOP_CLEANUP_DONE = False
     _PROC_REGISTRY.reset()
     for sig_name in ("SIGTERM", "SIGINT"):
         sig = getattr(signal, sig_name, None)
@@ -1433,6 +1474,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         emit("engine_exit", exit_code=1)
         return 1
     finally:
+        if _STOP_SIGNAL_NUM and not _STOP_CLEANUP_DONE:
+            _reap_all_children_on_stop(grace_sec=0.8, kill_wait_sec=2.0)
         _CANCEL_STOP_WATCH.set()
         global _ACTIVE_CANCEL_FILE
         _ACTIVE_CANCEL_FILE = None

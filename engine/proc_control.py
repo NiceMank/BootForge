@@ -174,6 +174,125 @@ def _resolve_safe_pgid(proc: subprocess.Popen[Any], explicit_pgid: Optional[int]
     return pgid
 
 
+def _list_linux_descendants(root_pid: int) -> List[tuple[int, int]]:
+    """Return list of (pid, pgid) for all live non-zombie strict descendants of root_pid via /proc."""
+    if os.name != "posix" or not os.path.isdir("/proc"):
+        return []
+    children_map: Dict[int, List[int]] = {}
+    meta: Dict[int, tuple[int, str]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                raw = f.read().decode("latin1", errors="ignore")
+        except OSError:
+            continue
+        rparen = raw.rfind(")")
+        if rparen < 0:
+            continue
+        rest = raw[rparen + 2 :].split()
+        if len(rest) < 3:
+            continue
+        state = rest[0]
+        try:
+            ppid = int(rest[1])
+            pgid = int(rest[2])
+        except ValueError:
+            continue
+        meta[pid] = (pgid, state)
+        children_map.setdefault(ppid, []).append(pid)
+
+    descendants: List[tuple[int, int]] = []
+    queue = list(children_map.get(root_pid, ()))
+    visited = {root_pid}
+    while queue:
+        cur = queue.pop(0)
+        if cur in visited:
+            continue
+        visited.add(cur)
+        pgid, state = meta.get(cur, (0, "Z"))
+        if state != "Z":
+            descendants.append((cur, pgid))
+        queue.extend(children_map.get(cur, ()))
+    return descendants
+
+
+def terminate_untracked_descendants(
+    grace_sec: float = 0.4,
+    kill_wait_sec: float = 1.5,
+    *,
+    force_kill_check: Optional[Any] = None,
+) -> bool:
+    """Best-effort POSIX cleanup for any direct or indirect descendants of this process not in ProcessRegistry."""
+    if os.name != "posix" or not os.path.isdir("/proc"):
+        return True
+    own_pid = os.getpid()
+    try:
+        own_pgid = os.getpgid(0)
+    except OSError:
+        own_pgid = -1
+
+    def _reap_zombies() -> None:
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+                if pid <= 0:
+                    break
+            except ChildProcessError:
+                break
+            except OSError:
+                break
+
+    def _signal_all(desc: List[tuple[int, int]], sig: int) -> None:
+        pgids = {pg for _pid, pg in desc if pg > 0 and pg != own_pgid}
+        for pg in pgids:
+            try:
+                os.killpg(pg, sig)
+            except OSError:
+                pass
+        for pid, _pg in desc:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+
+    _reap_zombies()
+    desc = _list_linux_descendants(own_pid)
+    if not desc:
+        return True
+
+    _signal_all(desc, signal.SIGTERM)
+    deadline = time.monotonic() + max(0.05, grace_sec)
+    while time.monotonic() < deadline:
+        _reap_zombies()
+        desc = _list_linux_descendants(own_pid)
+        if not desc:
+            return True
+        if force_kill_check is not None and force_kill_check():
+            break
+        time.sleep(0.025)
+
+    desc = _list_linux_descendants(own_pid)
+    if desc:
+        _signal_all(desc, signal.SIGKILL)
+        kill_deadline = time.monotonic() + max(0.1, kill_wait_sec)
+        while time.monotonic() < kill_deadline:
+            _reap_zombies()
+            desc = _list_linux_descendants(own_pid)
+            if not desc:
+                return True
+            time.sleep(0.025)
+
+    _reap_zombies()
+    return not _list_linux_descendants(own_pid)
+
+
 def terminate_process_tree(
     proc: subprocess.Popen[Any],
     grace_sec: float = 2.0,
@@ -181,6 +300,7 @@ def terminate_process_tree(
     *,
     pgid: Optional[int] = None,
     job_handle: Optional[int] = None,
+    force_kill_check: Optional[Any] = None,
 ) -> bool:
     """Terminate a process AND its entire group (POSIX) or Job Object (Windows), wait boundedly, escalate to kill.
 
@@ -228,6 +348,8 @@ def terminate_process_tree(
     while time.monotonic() < deadline:
         if _is_group_done():
             return True
+        if force_kill_check is not None and force_kill_check():
+            break
         time.sleep(0.025)
 
     # Still alive (leader or any descendant in group): escalate to forced kill
@@ -319,35 +441,69 @@ def is_cancel_file_triggered(path: Optional[str]) -> bool:
 
 
 class ProcessRegistry:
-    """Thread-safe registry of active child Popen processes for guaranteed cleanup."""
+    """Thread-safe registry of active child Popen processes for bounded group stop (POSIX) and best-effort Job Object stop (Windows)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._procs: List[subprocess.Popen[Any]] = []
         self._pgids: Dict[int, Optional[int]] = {}
         self._jobs: Dict[int, Optional[int]] = {}
+        self._snapshot: tuple[tuple[subprocess.Popen[Any], Optional[int], Optional[int]], ...] = ()
         self._cancelled = threading.Event()
+        self._force_kill: bool = False
+
+    def _refresh_snapshot_locked(self) -> None:
+        self._snapshot = tuple(
+            (p, self._pgids.get(id(p)), self._jobs.get(id(p)))
+            for p in self._procs
+        )
 
     def reset(self, *, force: bool = False) -> None:
-        """Clear cancel flag only when no live registered processes remain (unless force=True)."""
+        """Clear cancel flag only when no live registered processes remain.
+
+        If force=True, live processes are terminated first before clearing state.
+        """
         with self._lock:
-            alive: List[subprocess.Popen[Any]] = []
-            for p in self._procs:
-                pg = self._pgids.get(id(p))
-                if p.poll() is None or (os.name == "posix" and pg is not None and _pgroup_alive(pg)):
-                    alive.append(p)
-            self._procs = alive
-            if alive and not force:
+            alive_entries = [
+                (p, self._pgids.get(id(p)), self._jobs.get(id(p)))
+                for p in self._procs
+                if p.poll() is None
+                or (os.name == "posix" and self._pgids.get(id(p)) is not None and _pgroup_alive(int(self._pgids[id(p)])))  # type: ignore[arg-type]
+            ]
+            self._procs = [p for p, _pg, _jh in alive_entries]
+            self._refresh_snapshot_locked()
+        if alive_entries:
+            if not force:
                 raise RuntimeError(
-                    f"Impossible de réinitialiser le registre : {len(alive)} processus enfant(s) encore actif(s)."
+                    f"Impossible de réinitialiser le registre : {len(alive_entries)} processus enfant(s) encore actif(s)."
                 )
-            if not alive:
-                self._pgids.clear()
-                self._jobs.clear()
+            for p, pg, jh in alive_entries:
+                terminate_process_tree(p, grace_sec=0.3, kill_wait_sec=1.5, pgid=pg, job_handle=jh)
+                self.unregister(p)
+        with self._lock:
+            remaining = [
+                p
+                for p in self._procs
+                if p.poll() is None
+                or (os.name == "posix" and self._pgids.get(id(p)) is not None and _pgroup_alive(int(self._pgids[id(p)])))  # type: ignore[arg-type]
+            ]
+            if remaining:
+                raise RuntimeError(
+                    f"Impossible de réinitialiser le registre : {len(remaining)} processus enfant(s) toujours actif(s) après arrêt forcé."
+                )
+            self._procs.clear()
+            self._pgids.clear()
+            self._jobs.clear()
+            self._snapshot = ()
+            self._force_kill = False
             self._cancelled.clear()
 
     def request_cancel(self) -> None:
         self._cancelled.set()
+
+    def request_force_kill(self) -> None:
+        """Lock-free signal-safe hint to cut grace periods short and escalate to kill."""
+        self._force_kill = True
 
     def is_cancelled(self) -> bool:
         return self._cancelled.is_set()
@@ -365,9 +521,16 @@ class ProcessRegistry:
             self._pgids[id(proc)] = resolved_pg
             if job_handle is not None:
                 self._jobs[id(proc)] = job_handle
+            self._refresh_snapshot_locked()
             already_cancelled = self._cancelled.is_set()
         if already_cancelled:
-            terminate_process_tree(proc, grace_sec=1.0, pgid=resolved_pg, job_handle=job_handle)
+            terminate_process_tree(
+                proc,
+                grace_sec=1.0,
+                pgid=resolved_pg,
+                job_handle=job_handle,
+                force_kill_check=lambda: self._force_kill,
+            )
 
     def unregister(self, proc: subprocess.Popen[Any]) -> None:
         with self._lock:
@@ -375,6 +538,7 @@ class ProcessRegistry:
                 self._procs.remove(proc)
             self._pgids.pop(id(proc), None)
             jh = self._jobs.pop(id(proc), None)
+            self._refresh_snapshot_locked()
         if jh:
             close_win_handle(jh)
 
@@ -384,14 +548,28 @@ class ProcessRegistry:
 
     def terminate_all(self, grace_sec: float = 1.5, kill_wait_sec: float = 2.0) -> bool:
         self._cancelled.set()
-        with self._lock:
-            entries = [
-                (p, self._pgids.get(id(p)), self._jobs.get(id(p)))
-                for p in self._procs
-            ]
+        acquired = self._lock.acquire(timeout=0.25)
+        if acquired:
+            try:
+                entries = [
+                    (p, self._pgids.get(id(p)), self._jobs.get(id(p)))
+                    for p in self._procs
+                ]
+            finally:
+                self._lock.release()
+        else:
+            # Lock held by another thread (or interrupted caller): fall back to atomic snapshot without deadlocking
+            entries = list(self._snapshot)
         all_dead = True
         for p, pg, jh in entries:
-            if not terminate_process_tree(p, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec, pgid=pg, job_handle=jh):
+            if not terminate_process_tree(
+                p,
+                grace_sec=grace_sec,
+                kill_wait_sec=kill_wait_sec,
+                pgid=pg,
+                job_handle=jh,
+                force_kill_check=lambda: self._force_kill,
+            ):
                 all_dead = False
         return all_dead
 
@@ -411,7 +589,7 @@ class ProcessRegistry:
         timeout: Optional[float] = None,
         orphan_pipe_grace_sec: float = 0.2,
     ) -> subprocess.CompletedProcess[Any]:
-        """Run a subprocess in its own process group, tracked for cancellation/SIGTERM, with bounded pipe draining."""
+        """Run a subprocess in its own process group, tracked for cancellation/SIGTERM, with bounded stdin/stdout/stderr."""
         if self._cancelled.is_set():
             raise InterruptedError("Opération annulée avant le lancement de la commande.")
 
@@ -433,13 +611,9 @@ class ProcessRegistry:
             kwargs["stdout"] = subprocess.PIPE
             kwargs["stderr"] = subprocess.PIPE
 
-        job_handle = create_kill_on_close_job()
-        proc = subprocess.Popen(cmd, **kwargs)
-        if job_handle is not None:
-            assign_process_to_job(job_handle, proc)
-        safe_pgid = _resolve_safe_pgid(proc, explicit_pgid=proc.pid if os.name == "posix" else None)
-        self.register(proc, pgid=safe_pgid, job_handle=job_handle)
-
+        job_handle: Optional[int] = None
+        proc: Optional[subprocess.Popen[Any]] = None
+        safe_pgid: Optional[int] = None
         stdout_chunks: List[Any] = []
         stderr_chunks: List[Any] = []
         readers: List[threading.Thread] = []
@@ -460,6 +634,16 @@ class ProcessRegistry:
                     pass
 
         try:
+            job_handle = create_kill_on_close_job()
+            proc = subprocess.Popen(cmd, **kwargs)
+            if job_handle is not None:
+                assigned = assign_process_to_job(job_handle, proc)
+                if not assigned:
+                    close_win_handle(job_handle)
+                    job_handle = None
+            safe_pgid = _resolve_safe_pgid(proc, explicit_pgid=proc.pid if os.name == "posix" else None)
+            self.register(proc, pgid=safe_pgid, job_handle=job_handle)
+
             if capture_output:
                 if proc.stdout is not None:
                     t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True)
@@ -503,7 +687,14 @@ class ProcessRegistry:
                 rt.join(timeout=rem)
 
             if any(rt.is_alive() for rt in readers) or (os.name == "posix" and safe_pgid is not None and _pgroup_alive(safe_pgid)):
-                terminate_process_tree(proc, grace_sec=min(grace_sec, 0.25), kill_wait_sec=1.0, pgid=safe_pgid, job_handle=job_handle)
+                terminate_process_tree(
+                    proc,
+                    grace_sec=min(grace_sec, 0.25),
+                    kill_wait_sec=1.0,
+                    pgid=safe_pgid,
+                    job_handle=job_handle,
+                    force_kill_check=lambda: self._force_kill,
+                )
                 for rt in readers:
                     rt.join(timeout=0.2)
                 for st in (proc.stdout, proc.stderr):
@@ -513,16 +704,26 @@ class ProcessRegistry:
                         except OSError:
                             pass
         except BaseException:
-            terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
-            for st in (proc.stdin, proc.stdout, proc.stderr):
-                if st is not None:
-                    try:
-                        st.close()
-                    except OSError:
-                        pass
+            if proc is not None:
+                terminate_process_tree(
+                    proc,
+                    grace_sec=grace_sec,
+                    pgid=safe_pgid,
+                    job_handle=job_handle,
+                    force_kill_check=lambda: self._force_kill,
+                )
+                for st in (proc.stdin, proc.stdout, proc.stderr):
+                    if st is not None:
+                        try:
+                            st.close()
+                        except OSError:
+                            pass
             raise
         finally:
-            self.unregister(proc)
+            if proc is not None:
+                self.unregister(proc)
+            elif job_handle is not None:
+                close_win_handle(job_handle)
 
         if capture_output:
             joiner: Any = "" if text else b""
