@@ -40,6 +40,7 @@ from engine.disk_utils import (
     sanitize_volume_label,
     validate_paths_not_on_device,
     validate_target_device,
+    verify_device_identity,
 )
 from engine.iso_inspector import compute_hashes, inspect_image
 from engine.net_security import GITHUB_ALLOWED_HOSTS, download_https_atomic
@@ -446,6 +447,7 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
 
     dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, job.get("expected_device_identity"))
     validate_paths_not_on_device(dev_info, image_path, driver_dir)
     img_info = inspect_image(image_path)
 
@@ -642,6 +644,7 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
     action = str(job["action"])  # ventoy_install | ventoy_update | ventoy_apply
     device_path = str(job["device"])
     dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, job.get("expected_device_identity"))
     add_isos = job.get("add_isos") or []
     validate_paths_not_on_device(dev_info, *[str(p) for p in add_isos])
 
@@ -814,6 +817,7 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
     action = str(job["action"])
     device_path = str(job["device"])
     dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, job.get("expected_device_identity"))
 
     if dry_run:
         emit("dry_run_plan", mode=action, device=device_path)

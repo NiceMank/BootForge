@@ -25,6 +25,7 @@ from engine.disk_utils import (
     plan_partition_layout,
     sanitize_volume_label,
     validate_paths_not_on_device,
+    verify_device_identity,
 )
 from engine.iso_inspector import inspect_image
 from engine.unattend_builder import build_autounattend_xml
@@ -687,6 +688,7 @@ def execute_win_flash_direct(
         raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
 
     dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, job.get("expected_device_identity"))
     validate_paths_not_on_device(dev_info, image_path, driver_dir)
     img_info = inspect_image(image_path)
 
@@ -900,6 +902,7 @@ def execute_win_ventoy(
     action = str(job["action"])
     device_path = str(job["device"])
     dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, job.get("expected_device_identity"))
 
     scheme = str(job.get("scheme") or "gpt").lower()
     secure_boot = bool(job.get("secure_boot", True))
@@ -1030,6 +1033,7 @@ def execute_win_toolbox(
     action = str(job["action"])
     device_path = str(job["device"])
     dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, job.get("expected_device_identity"))
 
     if dry_run:
         emit("dry_run_plan", mode=action, device=dev_info.path)

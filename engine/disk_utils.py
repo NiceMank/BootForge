@@ -405,6 +405,43 @@ def validate_paths_not_on_device(device: BlockDeviceInfo, *paths: Optional[str])
                 )
 
 
+def build_device_identity(device: BlockDeviceInfo | Dict[str, Any]) -> Dict[str, Any]:
+    """Capture a stable hardware identity snapshot to detect device swaps between confirm and execute."""
+    if isinstance(device, dict):
+        get = device.get
+    else:
+        def get(k: str, default: Any = "") -> Any:
+            return getattr(device, k, default)
+
+    return {
+        "path": str(get("path", "") or "").strip(),
+        "size_bytes": int(get("size_bytes", 0) or 0),
+        "serial": str(get("serial", "") or "").strip(),
+        "model": str(get("model", "") or "").strip(),
+        "vendor": str(get("vendor", "") or "").strip(),
+        "vid_pid": str(get("vid_pid", "") or "").strip(),
+    }
+
+
+def verify_device_identity(
+    device: BlockDeviceInfo | Dict[str, Any],
+    expected: Optional[Dict[str, Any]],
+) -> None:
+    """Verify the current device matches the identity captured at user confirmation."""
+    if not expected:
+        return
+    actual = build_device_identity(device)
+    for field in ("path", "size_bytes", "serial", "model", "vendor", "vid_pid"):
+        exp_val = expected.get(field)
+        act_val = actual.get(field)
+        if exp_val in (None, "", 0) and field in ("serial", "vendor", "vid_pid"):
+            continue
+        if exp_val != act_val:
+            raise SafetyViolationError(
+                f"BLOCAGE SÉCURITÉ : le périphérique cible a changé depuis la confirmation ({field}: {exp_val!r} != {act_val!r})."
+            )
+
+
 def sanitize_volume_label(label: str, fstype: str) -> str:
     """Sanitize filesystem volume label according to strict per-FS limits."""
     raw = (label or "BOOTFORGE").strip()

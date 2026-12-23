@@ -14,12 +14,12 @@ gi.require_version("Gio", "2.0")
 
 from gi.repository import Adw, Gdk, Gio, Gtk
 
-from engine.disk_utils import plan_partition_layout, sanitize_volume_label
+from engine.disk_utils import build_device_identity, plan_partition_layout, sanitize_volume_label, verify_device_identity
 from engine.i18n import get_current_language, t
 from engine.ventoy_manager import build_ventoy_json
 from bootforge_ui.backend import read_ventoy_state_on_device, run_async
 from bootforge_ui.theme import esc, format_bytes, make_icon_button, set_button_text
-from bootforge_ui.widgets import PartitionMapWidget, present_confirm_destroy_dialog
+from bootforge_ui.widgets import PartitionMapWidget, present_confirm_destroy_dialog, present_confirm_remove_isos_dialog
 
 
 class MultiBootView(Gtk.Box):
@@ -44,6 +44,7 @@ class MultiBootView(Gtk.Box):
         self._simple_mode = True
         self._syncing_controls = False
         self._last_read_device = ""
+        self._scan_gen = 0
         self._entries: List[Dict[str, Any]] = []
         self._remove_relpaths: List[str] = []
         self._action_mode = "ventoy_install"
@@ -408,23 +409,28 @@ class MultiBootView(Gtk.Box):
             self._syncing_controls = False
 
     def on_device_changed(self) -> None:
-        self._on_device_changed_reset()
         dev = self._get_device()
+        new_path = dev["path"] if dev else ""
+        path_changed = new_path != self._last_read_device
+        if path_changed:
+            self._scan_gen += 1
+        self._on_device_changed_reset(preserve_mode=not path_changed)
         if dev and dev.get("ventoy_detected"):
-            if dev["path"] != self._last_read_device:
-                self._last_read_device = dev["path"]
+            if path_changed:
+                self._last_read_device = new_path
                 self._read_usb_state(notify=False)
         else:
             self._last_read_device = ""
 
-    def _on_device_changed_reset(self) -> None:
+    def _on_device_changed_reset(self, preserve_mode: bool = False) -> None:
         dev = self._get_device()
         has_ventoy = bool(dev and dev.get("ventoy_detected"))
         self._row_apply.set_sensitive(has_ventoy)
         self._row_update.set_sensitive(has_ventoy)
         self._btn_read_usb.set_sensitive(has_ventoy and not self._is_busy())
         if has_ventoy:
-            self._rad_apply.set_active(True)
+            if not preserve_mode or (not self._rad_apply.get_active() and not self._rad_update.get_active() and not self._rad_install.get_active()):
+                self._rad_apply.set_active(True)
         else:
             self._rad_install.set_active(True)
             self._entries = [e for e in self._entries if not e.get("on_usb")]
@@ -542,14 +548,20 @@ class MultiBootView(Gtk.Box):
         dev = self._get_device()
         if not dev or not dev.get("ventoy_detected"):
             return
-        self._last_read_device = dev["path"]
+        self._scan_gen += 1
+        req_gen = self._scan_gen
+        target_path = dev["path"]
+        self._last_read_device = target_path
         self._btn_read_usb.set_sensitive(False)
-        self._on_log("info", f"Lecture de la partition Ventoy sur {dev['path']}...")
+        self._on_log("info", f"Lecture de la partition Ventoy sur {target_path}...")
 
         def _do() -> Dict[str, Any]:
-            return read_ventoy_state_on_device(dev["path"])
+            return read_ventoy_state_on_device(target_path)
 
         def _ok(state: Dict[str, Any]) -> None:
+            cur = self._get_device()
+            if req_gen != self._scan_gen or not cur or cur.get("path") != target_path:
+                return
             self._btn_read_usb.set_sensitive(True)
             vjson = state.get("ventoy_json") or {}
             alias_map = {a["image"]: a["alias"] for a in vjson.get("menu_alias") or [] if "image" in a and "alias" in a}
@@ -588,6 +600,9 @@ class MultiBootView(Gtk.Box):
                 self._on_toast(f"Clé lue : {len(usb_items)} système(s) trouvé(s).")
 
         def _err(msg: str) -> None:
+            cur = self._get_device()
+            if req_gen != self._scan_gen or not cur or cur.get("path") != target_path:
+                return
             self._btn_read_usb.set_sensitive(True)
             if notify:
                 self._on_toast(msg)
@@ -893,11 +908,13 @@ class MultiBootView(Gtk.Box):
         if not dev or dev.get("is_system_disk"):
             return
 
+        expected_id = build_device_identity(dev)
         payload = self._collect_ventoy_payload()
         scheme = "gpt" if (self._simple_mode or self._combo_scheme.get_selected() == 0) else "mbr"
         job = {
             "action": self._action_mode,
             "device": dev["path"],
+            "expected_device_identity": expected_id,
             "scheme": scheme,
             "secure_boot": True if self._simple_mode else self._sw_sb.get_active(),
             "reserve_mb": 0 if self._simple_mode else int(self._spin_reserve.get_value()),
@@ -909,6 +926,19 @@ class MultiBootView(Gtk.Box):
             self._on_start_job(job, True)
             return
 
+        def _confirm_and_start() -> None:
+            cur_dev = self._get_device()
+            if not cur_dev:
+                self._on_toast(t("device_swapped_error"))
+                return
+            try:
+                verify_device_identity(cur_dev, expected_id)
+            except Exception:
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        removed = list(payload.get("remove_isos") or [])
         if self._action_mode == "ventoy_install":
             op_label = "Préparation multi-systèmes" if self._simple_mode else f"Installation Ventoy ({scheme.upper()})"
             present_confirm_destroy_dialog(
@@ -916,8 +946,10 @@ class MultiBootView(Gtk.Box):
                 dev,
                 op_label,
                 f"{len(payload['add_isos'])} système(s) à copier après préparation",
-                lambda: self._on_start_job(job, False),
+                _confirm_and_start,
                 simple_mode=self._simple_mode,
             )
+        elif removed:
+            present_confirm_remove_isos_dialog(self, dev, removed, _confirm_and_start)
         else:
-            self._on_start_job(job, False)
+            _confirm_and_start()

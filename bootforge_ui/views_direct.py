@@ -13,7 +13,7 @@ gi.require_version("Gio", "2.0")
 
 from gi.repository import Adw, Gdk, Gio, Gtk
 
-from engine.disk_utils import plan_partition_layout, sanitize_volume_label
+from engine.disk_utils import build_device_identity, plan_partition_layout, sanitize_volume_label, verify_device_identity
 from engine.i18n import t
 from engine.iso_inspector import inspect_image
 from bootforge_ui.backend import run_async
@@ -45,6 +45,7 @@ class DirectFlashView(Gtk.Box):
         self._simple_mode = True
         self._iso_path = ""
         self._iso_info: Optional[Dict[str, Any]] = None
+        self._iso_gen = 0
         self._driver_dir = ""
         self._syncing_controls = False
 
@@ -458,7 +459,13 @@ class DirectFlashView(Gtk.Box):
         self.inspect_iso_path(path)
 
     def _on_iso_text_changed(self, entry: Adw.EntryRow) -> None:
-        self._iso_path = entry.get_text().strip()
+        new_path = entry.get_text().strip()
+        if new_path != self._iso_path:
+            self._iso_gen += 1
+            self._iso_path = new_path
+            self._iso_info = None
+            self._badge_os.set_label("En attente")
+            self._refresh_detected_summary()
         self._sync_action_sensitivity()
 
     def _on_file_drop(self, _target: Gtk.DropTarget, value: Any, _x: float, _y: float) -> bool:
@@ -516,7 +523,10 @@ class DirectFlashView(Gtk.Box):
         path = raw_path.strip()
         if not path:
             return
+        self._iso_gen += 1
+        req_gen = self._iso_gen
         self._iso_path = path
+        self._iso_info = None
         self._analyze_btn.set_sensitive(False)
         self._row_detected.set_subtitle("Analyse du fichier en cours...")
         self._on_log("info", f"Analyse de l’image : {path}")
@@ -525,6 +535,8 @@ class DirectFlashView(Gtk.Box):
             return inspect_image(path)
 
         def _ok(info: Dict[str, Any]) -> None:
+            if req_gen != self._iso_gen or self._iso_path != path:
+                return
             self._analyze_btn.set_sensitive(True)
             self._iso_info = info
             self._apply_iso_recommendations(info)
@@ -534,6 +546,8 @@ class DirectFlashView(Gtk.Box):
             )
 
         def _err(msg: str) -> None:
+            if req_gen != self._iso_gen or self._iso_path != path:
+                return
             self._analyze_btn.set_sensitive(True)
             self._iso_info = None
             self._row_detected.set_subtitle(f"Impossible de lire ce fichier : {msg}")
@@ -803,10 +817,24 @@ class DirectFlashView(Gtk.Box):
             self._on_toast("Fichier introuvable.")
             return
 
+        expected_id = build_device_identity(dev)
         job = self._build_job()
+        job["expected_device_identity"] = expected_id
         if dry_run:
             self._on_start_job(job, True)
             return
+
+        def _confirm_and_start() -> None:
+            cur_dev = self._get_device()
+            if not cur_dev:
+                self._on_toast(t("device_swapped_error"))
+                return
+            try:
+                verify_device_identity(cur_dev, expected_id)
+            except Exception:
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
 
         op_label = (
             "Création de clé démarrable"
@@ -818,6 +846,6 @@ class DirectFlashView(Gtk.Box):
             dev,
             op_label,
             f"Fichier à installer : {os.path.basename(self._iso_path)}",
-            lambda: self._on_start_job(job, False),
+            _confirm_and_start,
             simple_mode=self._simple_mode,
         )

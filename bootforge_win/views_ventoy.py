@@ -56,6 +56,7 @@ class MultiBootWinView(QWidget):
         self._simple_mode = True
         self._syncing = False
         self._last_read_device = ""
+        self._scan_gen = 0
         self._entries: List[Dict[str, Any]] = []
         self._remove_relpaths: List[str] = []
         self._action_mode = "ventoy_install"
@@ -351,16 +352,20 @@ class MultiBootWinView(QWidget):
         self.sync_sensitivity()
 
     def on_device_changed(self) -> None:
-        self._on_device_changed_reset()
         dev = self._get_device()
+        new_path = dev["path"] if dev else ""
+        path_changed = new_path != self._last_read_device
+        if path_changed:
+            self._scan_gen += 1
+        self._on_device_changed_reset(preserve_mode=not path_changed)
         if dev and dev.get("ventoy_detected"):
-            if dev["path"] != self._last_read_device:
-                self._last_read_device = dev["path"]
+            if path_changed:
+                self._last_read_device = new_path
                 self._read_usb_state(notify=False)
         else:
             self._last_read_device = ""
 
-    def _on_device_changed_reset(self) -> None:
+    def _on_device_changed_reset(self, preserve_mode: bool = False) -> None:
         dev = self._get_device()
         has_ventoy = bool(dev and dev.get("ventoy_detected"))
         self._rad_apply.setEnabled(has_ventoy)
@@ -368,7 +373,8 @@ class MultiBootWinView(QWidget):
         self._btn_read_usb.setEnabled(has_ventoy and not self._is_busy())
 
         if has_ventoy:
-            self._rad_apply.setChecked(True)
+            if not preserve_mode or (not self._rad_apply.isChecked() and not self._rad_update.isChecked() and not self._rad_install.isChecked()):
+                self._rad_apply.setChecked(True)
         else:
             self._rad_install.setChecked(True)
             self._entries = [e for e in self._entries if not e.get("on_usb")]
@@ -454,13 +460,20 @@ class MultiBootWinView(QWidget):
         dev = self._get_device()
         if not dev or not dev.get("ventoy_detected"):
             return
+        self._scan_gen += 1
+        req_gen = self._scan_gen
+        target_path = dev["path"]
+        self._last_read_device = target_path
         self._btn_read_usb.setEnabled(False)
-        self._on_log("info", f"Lecture du contenu Ventoy sur {dev.get('path')}...")
+        self._on_log("info", f"Lecture du contenu Ventoy sur {target_path}...")
 
         def _do() -> Dict[str, Any]:
             return read_ventoy_state_for_device(dev)
 
         def _ok(state: Dict[str, Any]) -> None:
+            cur = self._get_device()
+            if req_gen != self._scan_gen or not cur or cur.get("path") != target_path:
+                return
             self._btn_read_usb.setEnabled(True)
             vjson = state.get("ventoy_json") or {}
             alias_map = {a["image"]: a["alias"] for a in vjson.get("menu_alias") or [] if "image" in a and "alias" in a}
@@ -494,6 +507,9 @@ class MultiBootWinView(QWidget):
                 self._on_toast(f"Clé lue : {len(usb_items)} système(s) trouvé(s).")
 
         def _err(msg: str) -> None:
+            cur = self._get_device()
+            if req_gen != self._scan_gen or not cur or cur.get("path") != target_path:
+                return
             self._btn_read_usb.setEnabled(True)
             if notify:
                 self._on_toast(f"Lecture impossible : {msg}")
@@ -642,15 +658,19 @@ class MultiBootWinView(QWidget):
                 self._lbl_action_hint.setText(f"Prêt : Synchronisation de {dev.get('model', 'la clé')} ({add_cnt} nouvelle(s) ISO).")
 
     def _trigger_ventoy(self, dry_run: bool) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
         dev = self._get_device()
         if not dev or dev.get("is_system_disk"):
             return
 
+        expected_id = build_device_identity(dev)
         payload = self._collect_payload()
         scheme = "gpt" if self._cmb_scheme.currentIndex() == 0 else "mbr"
         job = {
             "action": self._action_mode,
             "device": dev["path"],
+            "expected_device_identity": expected_id,
             "scheme": scheme,
             "secure_boot": self._chk_sb.isChecked(),
             "reserve_mb": int(self._spin_reserve.value()),
@@ -662,15 +682,42 @@ class MultiBootWinView(QWidget):
             self._on_start_job(job, True)
             return
 
+        def _confirm_and_start() -> None:
+            cur_dev = self._get_device()
+            if not cur_dev:
+                self._on_toast(t("device_swapped_error"))
+                return
+            try:
+                verify_device_identity(cur_dev, expected_id)
+            except Exception:
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        removed = list(payload.get("remove_isos") or [])
         if self._action_mode == "ventoy_install":
             dlg = ConfirmDestroyDialog(
                 device=dev,
                 operation_title="Installation complète de Ventoy Multi-Boot",
                 detail_msg="Toutes les données présentes sur la clé seront définitivement effacées pour créer les partitions Ventoy.",
-                on_confirmed=lambda: self._on_start_job(job, False),
+                on_confirmed=_confirm_and_start,
                 simple_mode=self._simple_mode,
                 parent=self,
             )
             dlg.exec()
+        elif removed:
+            from PyQt6.QtWidgets import QMessageBox
+
+            dev_label = f"{dev.get('model', 'USB')} ({dev.get('path', '')})"
+            files_txt = "\n".join(f"• {p}" for p in removed)
+            ans = QMessageBox.warning(
+                self,
+                t("ventoy_confirm_remove_title"),
+                t("ventoy_confirm_remove_body", dev=dev_label, files=files_txt),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                _confirm_and_start()
         else:
-            self._on_start_job(job, False)
+            _confirm_and_start()

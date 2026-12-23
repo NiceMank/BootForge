@@ -1660,6 +1660,22 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "3. File d’attente des images ISO",
         "en": "3. ISO image queue",
     },
+    "ventoy_confirm_remove_title": {
+        "fr": "Confirmer la suppression d’images ISO",
+        "en": "Confirm ISO file removal",
+    },
+    "ventoy_confirm_remove_body": {
+        "fr": "Les fichiers suivants seront définitivement supprimés de {dev} :\n\n{files}",
+        "en": "The following files will be permanently deleted from {dev}:\n\n{files}",
+    },
+    "ventoy_confirm_remove_btn": {
+        "fr": "Supprimer et appliquer",
+        "en": "Remove and apply",
+    },
+    "device_swapped_error": {
+        "fr": "Opération annulée : la clé USB sélectionnée a changé depuis la confirmation.",
+        "en": "Operation aborted: the selected USB drive changed after confirmation.",
+    },
 }
 
 

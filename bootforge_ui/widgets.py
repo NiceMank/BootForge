@@ -660,6 +660,33 @@ def present_confirm_destroy_dialog(
     dialog.present(parent)
 
 
+def present_confirm_remove_isos_dialog(
+    parent: Gtk.Widget,
+    device: Dict[str, Any],
+    removed_paths: List[str],
+    on_confirmed: Callable[[], None],
+) -> None:
+    """Explicit confirmation dialog listing every ISO file that will be deleted from the target drive."""
+    dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')})"
+    files_txt = "\n".join(f"• {p}" for p in removed_paths)
+    dlg = Adw.AlertDialog(
+        heading=t("ventoy_confirm_remove_title"),
+        body=t("ventoy_confirm_remove_body", dev=dev_label, files=files_txt),
+    )
+    dlg.add_response("cancel", t("dialog_confirm_btn_cancel"))
+    dlg.add_response("remove", t("ventoy_confirm_remove_btn"))
+    dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+    dlg.set_default_response("cancel")
+    dlg.set_close_response("cancel")
+
+    def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
+        if resp == "remove":
+            on_confirmed()
+
+    dlg.connect("response", _on_resp)
+    dlg.present(parent)
+
+
 class UpdatesDialog(Adw.Dialog):
     """GitHub Releases cryptographic auto-updater dialog (GTK4/Libadwaita)."""
 

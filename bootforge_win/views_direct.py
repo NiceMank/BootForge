@@ -56,6 +56,7 @@ class DirectFlashWinView(QWidget):
         self._simple_mode = True
         self._iso_path = ""
         self._iso_info: Optional[Dict[str, Any]] = None
+        self._iso_gen = 0
         self._driver_dir = ""
         self._syncing = False
 
@@ -448,13 +449,21 @@ class DirectFlashWinView(QWidget):
             self._lbl_drv_path.setText(d)
 
     def _on_iso_text_changed(self, text: str) -> None:
-        self._iso_path = text.strip()
+        new_path = text.strip()
+        if new_path != self._iso_path:
+            self._iso_gen += 1
+            self._iso_path = new_path
+            self._iso_info = None
+            self._lbl_detected_badge.setText("En attente")
         self.sync_sensitivity()
 
     def inspect_iso_path(self, path: str) -> None:
         if not path or not os.path.isfile(path):
             return
+        self._iso_gen += 1
+        req_gen = self._iso_gen
         self._iso_path = path
+        self._iso_info = None
         self._lbl_detected_name.setText("Analyse du fichier en cours...")
         self._on_log("info", f"Analyse de l'image : {path}")
 
@@ -462,11 +471,15 @@ class DirectFlashWinView(QWidget):
             return inspect_image(path)
 
         def _ok(info: Dict[str, Any]) -> None:
+            if req_gen != self._iso_gen or self._iso_path != path:
+                return
             self._iso_info = info
             self._apply_iso_recommendations(info)
             self._on_log("info", f"Image inspectée : {info.get('filename')} ({info.get('os_label')}, {format_bytes(info.get('size_bytes', 0))})")
 
         def _err(msg: str) -> None:
+            if req_gen != self._iso_gen or self._iso_path != path:
+                return
             self._iso_info = None
             self._lbl_detected_name.setText(f"Impossible de lire ce fichier : {msg}")
             self._lbl_detected_badge.setText("Erreur")
@@ -647,6 +660,8 @@ class DirectFlashWinView(QWidget):
         }
 
     def _trigger_flash(self, dry_run: bool) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
         dev = self._get_device()
         if not dev or dev.get("is_system_disk"):
             return
@@ -654,17 +669,31 @@ class DirectFlashWinView(QWidget):
             self._on_toast("Fichier image introuvable.")
             return
 
+        expected_id = build_device_identity(dev)
         job = self._build_job()
+        job["expected_device_identity"] = expected_id
         if dry_run:
             self._on_start_job(job, True)
             return
+
+        def _confirm_and_start() -> None:
+            cur_dev = self._get_device()
+            if not cur_dev:
+                self._on_toast(t("device_swapped_error"))
+                return
+            try:
+                verify_device_identity(cur_dev, expected_id)
+            except Exception:
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
 
         op_title = "Création de clé USB démarrable" if self._simple_mode else f"Flash direct ({job['write_mode'].upper()} · {job['scheme'].upper()} · {job['filesystem'].upper()})"
         dlg = ConfirmDestroyDialog(
             device=dev,
             operation_title=op_title,
             detail_msg=f"Fichier à installer : {os.path.basename(self._iso_path)}",
-            on_confirmed=lambda: self._on_start_job(job, False),
+            on_confirmed=_confirm_and_start,
             simple_mode=self._simple_mode,
             parent=self,
         )
