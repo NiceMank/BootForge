@@ -165,9 +165,10 @@ def download_https_atomic(
             with opener.open(req, timeout=timeout) as resp:
                 validate_https_url(resp.geturl(), allowed_hosts=redir_hosts)
                 raw_len = resp.headers.get("Content-Length")
-                if raw_len is not None and str(raw_len).strip() != "":
+                has_content_length = raw_len is not None
+                if has_content_length:
                     raw_s = str(raw_len).strip()
-                    if not raw_s.isdigit():
+                    if not raw_s or not raw_s.isdigit():
                         raise ValueError(f"En-tête Content-Length invalide : {raw_len!r}")
                     total = int(raw_s)
                     if total < 0:
@@ -176,12 +177,12 @@ def download_https_atomic(
                     total = 0
 
                 if max_bytes is not None and max_bytes >= 0:
-                    if total > 0 and total > max_bytes:
+                    if has_content_length and total > max_bytes:
                         raise OSError(
                             f"Taille annoncée ({total} octets) supérieure au plafond autorisé ({max_bytes} octets)."
                         )
-                    hard_cap = max_bytes
-                elif total > 0:
+                    hard_cap = min(max_bytes, total) if has_content_length else max_bytes
+                elif has_content_length:
                     hard_cap = total
                 else:
                     hard_cap = default_hard_cap
@@ -212,7 +213,7 @@ def download_https_atomic(
             fout.flush()
             os.fsync(fout.fileno())
 
-        if total > 0 and received != total:
+        if has_content_length and received != total:
             raise OSError(
                 f"Téléchargement incomplet pour {dest_path.name} ({received} / {total} octets reçus)."
             )
@@ -223,10 +224,12 @@ def download_https_atomic(
                 f"(obtenu={hasher.hexdigest().lower()}, attendu={norm_expected})."
             )
 
-        if progress_cb:
-            progress_cb(received, total if total > 0 else received, avg_speed)
+        from engine.proc_control import fsync_directory
 
         os.replace(tmp_path, dest_path)
+        fsync_directory(dest_path.parent)
+        if progress_cb:
+            progress_cb(received, total if has_content_length else received, avg_speed)
         return dest_path
     except Exception:
         tmp_path.unlink(missing_ok=True)

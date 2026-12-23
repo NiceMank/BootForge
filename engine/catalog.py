@@ -186,10 +186,11 @@ def inspect_local_catalog_file(item: Dict[str, str], dest_dir: str) -> tuple[str
     expected_size_raw = item.get("size_bytes")
     if expected_size_raw:
         try:
-            if st_size != int(expected_size_raw):
-                return "", "corrupted"
+            exp_size = int(expected_size_raw)
         except (TypeError, ValueError):
-            pass
+            return "", "corrupted"
+        if exp_size <= 0 or st_size != exp_size:
+            return "", "corrupted"
 
     expected_sha = str(item.get("sha256") or "").strip().lower()
     if expected_sha:

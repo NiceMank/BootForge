@@ -321,7 +321,7 @@ class CatalogWinView(QWidget):
             self._on_toast(t("catalog_dl_done_toast", name=name))
             for it in OFFICIAL_CATALOG:
                 item_id = str(it.get("id") or "")
-                if item_id and (catalog_item_filename(it) == name or item_id in name):
+                if item_id and catalog_item_filename(it) == name:
                     self._downloaded_paths[item_id] = path_or_err
                     self._downloaded_status[item_id] = "verified" if it.get("sha256") else "present_unverified"
             self._rebuild_rows()

@@ -926,7 +926,10 @@ def execute_win_flash_direct(
                 except OSError:
                     pass
         else:
-            copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0)
+            skipped_entries = copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0) or []
+            if skipped_entries:
+                emit("copy_warning", count=len(skipped_entries), skipped=skipped_entries[:50])
+                emit_log("warn", f"Attention : {len(skipped_entries)} élément(s) non copié(s) depuis l’image source.")
 
         if img_info["os_family"] == "windows" and win_tweaks.get("enabled", True):
             emit_progress(92, "customize", "Génération et injection de autounattend.xml...")

@@ -330,9 +330,11 @@ class CatalogView(Gtk.ScrolledWindow):
             self.sync_sensitivity()
             if ok:
                 self._downloaded_paths[item["id"]] = path_or_err
+                if hasattr(self, "_downloaded_status"):
+                    self._downloaded_status[item["id"]] = "verified" if item.get("sha256") else "present_unverified"
                 self._rebuild_rows()
-                self._on_toast(f"{item['name']} : {Path(path_or_err).name}")
+                self._on_toast(t("catalog_dl_done_toast", name=Path(path_or_err).name))
             else:
-                self._on_toast(path_or_err)
+                self._on_toast(t("catalog_dl_err_toast", err=path_or_err))
 
         self._proc.run_catalog_download(item, self._dest_dir, self._on_telemetry, _done)

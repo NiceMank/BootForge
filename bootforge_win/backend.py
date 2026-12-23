@@ -533,10 +533,10 @@ class WinTaskController(QObject):
             ok = False
             msg = ""
             try:
+                from engine.catalog import catalog_item_filename
+
                 url = str(item.get("url") or "")
-                parsed = urllib.parse.urlparse(url)
-                raw_name = os.path.basename(parsed.path) or f"{item.get('id', 'image')}.iso"
-                safe_name = "".join(c if (c.isalnum() or c in "._-") else "_" for c in raw_name).lstrip(".") or f"{item.get('id', 'image')}.iso"
+                safe_name = catalog_item_filename(item)
                 target_dir = Path(dest_dir or str(default_downloads_dir())).resolve()
                 target_dir.mkdir(parents=True, exist_ok=True)
                 dest_path = target_dir / safe_name
@@ -555,12 +555,22 @@ class WinTaskController(QObject):
                     )
 
                 expected_sha = str(item.get("sha256") or "").strip().lower() or None
+                ref_size_raw = item.get("size_bytes")
+                ref_max_bytes: Optional[int] = None
+                if ref_size_raw:
+                    try:
+                        parsed_sz = int(ref_size_raw)
+                        if parsed_sz > 0:
+                            ref_max_bytes = parsed_sz
+                    except (TypeError, ValueError):
+                        raise ValueError(f"Taille catalogue invalide : {ref_size_raw!r}")
                 download_https_atomic(
                     url,
                     dest_path,
                     allowed_hosts=CATALOG_INITIAL_HOSTS,
                     allow_any_https_redirect=True,
                     expected_sha256=expected_sha,
+                    max_bytes=ref_max_bytes,
                     timeout=45,
                     cancel_check=self._cancel_flag.is_set,
                     progress_cb=_on_progress,

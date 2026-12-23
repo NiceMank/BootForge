@@ -452,18 +452,34 @@ def validate_and_plan_ventoy_isos(
     """
     import errno
 
+    def _fmt_bytes_short(n: int) -> str:
+        if n < 1024:
+            return f"{n} o"
+        if n < 1024 * 1024:
+            return f"{n / 1024:.1f} Ko"
+        if n < 1024**3:
+            return f"{n / (1024**2):.1f} Mo"
+        return f"{n / (1024**3):.2f} Go"
+
     seen_names: Dict[str, str] = {}
     copy_plan: List[tuple[Path, Path, int]] = []
     reclaimed_bytes = 0
     vroot_resolved = vroot.resolve()
 
-    # Account for space reclaimed by removed ISOs
+    # Deduplicate removed ISOs so duplicates are never double-counted
     remove_norms = set()
+    seen_remove_files: set[Path] = set()
     for rel in remove_isos:
         norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
         remove_norms.add(norm.lower())
         target_file = (vroot_resolved / norm).resolve()
-        if target_file != vroot_resolved and target_file.is_relative_to(vroot_resolved) and target_file.is_file():
+        if (
+            target_file != vroot_resolved
+            and target_file.is_relative_to(vroot_resolved)
+            and target_file.is_file()
+            and target_file not in seen_remove_files
+        ):
+            seen_remove_files.add(target_file)
             reclaimed_bytes += target_file.stat().st_size
 
     needed_bytes = max(0, extra_needed_bytes)
@@ -482,14 +498,14 @@ def validate_and_plan_ventoy_isos(
 
         if dst_p.is_file():
             dst_size = dst_p.stat().st_size
-            # Skip recounting an existing ISO on USB that matches exact size
+            # Truly identical only when BOTH size AND SHA-256 match (and not queued for removal)
             if dst_size == src_size and key not in remove_norms:
-                if emit_log_fn is not None:
-                    emit_log_fn("info", f"ISO déjà présente à l’identique (taille {src_size} o), non recomptée : {src_p.name}")
-                copy_plan.append((src_p, dst_p, src_size))
-                continue
-            if key not in remove_norms:
-                reclaimed_bytes += dst_size
+                if _file_sha256(src_p) == _file_sha256(dst_p):
+                    if emit_log_fn is not None:
+                        emit_log_fn("info", f"ISO déjà présente à l’identique (SHA-256 vérifié), non recopiée : {src_p.name}")
+                    continue
+            # Atomic copy writes a full .part alongside existing dst_p before os.replace:
+            # do NOT credit dst_size as free space before copying!
 
         copy_plan.append((src_p, dst_p, src_size))
         needed_bytes += src_size
@@ -498,7 +514,7 @@ def validate_and_plan_ventoy_isos(
     if net_needed > free_bytes:
         raise OSError(
             errno.ENOSPC,
-            f"Espace insuffisant sur la partition Ventoy ({net_needed // (1024**2)} Mo nets requis, {free_bytes // (1024**2)} Mo libres).",
+            f"Espace insuffisant sur la partition Ventoy ({_fmt_bytes_short(net_needed)} nets requis au pic atomique, {_fmt_bytes_short(free_bytes)} libres).",
             str(vroot),
         )
     total_to_copy = sum(item[2] for item in copy_plan)
@@ -569,25 +585,37 @@ def copy_tree_with_progress(
     exclude_path: Optional[Path] = None,
     check_case_collisions: bool = True,
 ) -> List[str]:
-    """Copy extracted ISO file tree safely, logging skipped entries, checking FAT case collisions, and fsyncing."""
+    """Copy extracted ISO file tree safely, logging skipped entries, checking FAT dir+file case collisions, preserving empty dirs, and fsyncing."""
     all_files: List[tuple[Path, Path, int]] = []
+    empty_dirs: List[Path] = []
     skipped: List[str] = []
     seen_case_paths: Dict[str, str] = {}
+    seen_case_dirs: Dict[str, str] = {}
     total_bytes = 0
 
     for root, dirs, files in os.walk(src_dir, followlinks=False):
+        rel_root = Path(root).relative_to(src_dir)
         kept_dirs: List[str] = []
         for d in dirs:
             dp = Path(root) / d
+            rel_d = rel_root / d
             if dp.is_symlink():
-                rel_s = str(dp.relative_to(src_dir))
-                skipped.append(rel_s)
-                emit_log("warn", f"Lien symbolique (dossier) ignoré : {rel_s}")
-            else:
-                kept_dirs.append(d)
+                skipped.append(str(rel_d))
+                emit_log("warn", f"Lien symbolique (dossier) ignoré : {rel_d}")
+                continue
+            if check_case_collisions:
+                dkey = str(rel_d).lower()
+                if dkey in seen_case_dirs:
+                    raise ValueError(
+                        f"Collision de casse de dossier détectée (incompatible FAT/exFAT) : {seen_case_dirs[dkey]} vs {rel_d}"
+                    )
+                seen_case_dirs[dkey] = str(rel_d)
+            kept_dirs.append(d)
         dirs[:] = kept_dirs
 
-        rel_root = Path(root).relative_to(src_dir)
+        if rel_root != Path(".") and not dirs and not files:
+            empty_dirs.append(dst_dir / rel_root)
+
         for fname in files:
             sfile = Path(root) / fname
             if exclude_path is not None and sfile == exclude_path:
@@ -613,10 +641,15 @@ def copy_tree_with_progress(
             all_files.append((sfile, dfile, fsize))
             total_bytes += fsize
 
+    for ed in empty_dirs:
+        _check_cancelled()
+        ed.mkdir(parents=True, exist_ok=True)
+
     copied_bytes = 0
     t0 = time.monotonic()
     last_emit = t0
     chunk_size = 2 * 1024 * 1024
+    mode_loss_warned = 0
 
     for sfile, dfile, _fsize in all_files:
         dfile.parent.mkdir(parents=True, exist_ok=True)
@@ -642,6 +675,12 @@ def copy_tree_with_progress(
                     last_emit = now
             fout.flush()
             os.fsync(fout.fileno())
+        try:
+            shutil.copymode(sfile, dfile)
+        except OSError:
+            mode_loss_warned += 1
+    if mode_loss_warned:
+        emit_log("warn", f"Métadonnées POSIX (chmod) non préservées pour {mode_loss_warned} fichier(s) (système de fichiers cible).")
     if skipped:
         emit_log("warn", f"{len(skipped)} élément(s) ignoré(s) pendant la copie de l’arborescence.")
     emit_progress(base_pct + span_pct, "sync", "Synchronisation des tampons disques...")
@@ -826,9 +865,10 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
                     f"{wim_rel_dir / 'install.wim'} dépasse 4 Go : choisissez NTFS (UEFI:NTFS) ou installez `wimtools`."
                 )
 
+        skipped_entries: List[str] = []
         if split_wim:
             # Copy everything except install.wim with chunked streaming & live speed telemetry
-            copy_tree_with_progress(iso_root, usb_root, 25.0, 35.0, exclude_path=install_wim)
+            skipped_entries = copy_tree_with_progress(iso_root, usb_root, 25.0, 35.0, exclude_path=install_wim) or []
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (3.8 Go max)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
             run_cmd(["wimlib-imagex", "split", str(install_wim), str(usb_root / wim_rel_dir / "install.swm"), "3800"])
@@ -839,7 +879,11 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
                 except OSError:
                     pass
         else:
-            copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0)
+            skipped_entries = copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0) or []
+
+        if skipped_entries:
+            emit("copy_warning", count=len(skipped_entries), skipped=skipped_entries[:50])
+            emit_log("warn", f"Attention : {len(skipped_entries)} élément(s) non copié(s) depuis l’image source.")
 
         # Inject Windows autounattend.xml if Windows image & tweaks enabled
         if img_info["os_family"] == "windows" and win_tweaks.get("enabled", True):

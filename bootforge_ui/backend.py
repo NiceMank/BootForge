@@ -479,12 +479,22 @@ class ActiveProcessController:
                     )
 
                 expected_sha = str(item.get("sha256") or "").strip().lower() or None
+                ref_size_raw = item.get("size_bytes")
+                ref_max_bytes: Optional[int] = None
+                if ref_size_raw:
+                    try:
+                        parsed_sz = int(ref_size_raw)
+                        if parsed_sz > 0:
+                            ref_max_bytes = parsed_sz
+                    except (TypeError, ValueError):
+                        raise ValueError(f"Taille catalogue invalide : {ref_size_raw!r}")
                 download_https_atomic(
                     url,
                     dest_path,
                     allowed_hosts=CATALOG_INITIAL_HOSTS,
                     allow_any_https_redirect=True,
                     expected_sha256=expected_sha,
+                    max_bytes=ref_max_bytes,
                     timeout=45,
                     cancel_check=self._cancel_flag.is_set,
                     progress_cb=_on_progress,
