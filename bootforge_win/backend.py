@@ -412,10 +412,13 @@ class WinTaskController(QObject):
             res = None
             err = ""
             try:
+                if self._cancel_flag.is_set():
+                    raise InterruptedError("Analyse annulée.")
                 res = compute_hashes(
                     file_path,
                     algorithms=["sha256", "sha1", "md5"],
                     expected_hash=expected_hash.strip() or None,
+                    cancel_check=self._cancel_flag.is_set,
                     progress_cb=lambda done, tot, spd: self.telemetry.emit(
                         {
                             "type": "progress",

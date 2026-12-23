@@ -131,6 +131,7 @@ def download_https_atomic(
     chunk_size: int = 256 * 1024,
     cancel_check: Optional[Callable[[], bool]] = None,
     progress_cb: Optional[Callable[[int, int, float], None]] = None,
+    max_bytes: Optional[int] = None,
 ) -> Path:
     """Stream download over strict HTTPS into a temp file, verify SHA-256, then atomically replace dest_path."""
     validate_https_url(url, allowed_hosts=allowed_hosts)
@@ -157,16 +158,34 @@ def download_https_atomic(
     received = 0
     total = 0
     avg_speed = 0.0
+    default_hard_cap = 20 * 1024 * 1024 * 1024  # 20 GiB safety cap when Content-Length is absent
 
     try:
         with os.fdopen(fd, "wb") as fout:
             with opener.open(req, timeout=timeout) as resp:
                 validate_https_url(resp.geturl(), allowed_hosts=redir_hosts)
                 raw_len = resp.headers.get("Content-Length")
-                try:
-                    total = int(raw_len) if raw_len else 0
-                except ValueError:
+                if raw_len is not None and str(raw_len).strip() != "":
+                    raw_s = str(raw_len).strip()
+                    if not raw_s.isdigit():
+                        raise ValueError(f"En-tête Content-Length invalide : {raw_len!r}")
+                    total = int(raw_s)
+                    if total < 0:
+                        raise ValueError(f"En-tête Content-Length négatif : {raw_len!r}")
+                else:
                     total = 0
+
+                if max_bytes is not None and max_bytes >= 0:
+                    if total > 0 and total > max_bytes:
+                        raise OSError(
+                            f"Taille annoncée ({total} octets) supérieure au plafond autorisé ({max_bytes} octets)."
+                        )
+                    hard_cap = max_bytes
+                elif total > 0:
+                    hard_cap = total
+                else:
+                    hard_cap = default_hard_cap
+
                 t0 = time.monotonic()
                 last_emit = t0
                 while True:
@@ -175,13 +194,18 @@ def download_https_atomic(
                     chunk = resp.read(chunk_size)
                     if not chunk:
                         break
+                    if received + len(chunk) > hard_cap:
+                        raise OSError(
+                            f"Flux interrompu pour {dest_path.name} : taille supérieure à la limite ({hard_cap} octets)."
+                        )
                     fout.write(chunk)
                     hasher.update(chunk)
                     received += len(chunk)
                     now = time.monotonic()
                     if progress_cb and now - last_emit >= 0.2:
                         elapsed = max(now - t0, 0.01)
-                        progress_cb(received, total, received / elapsed)
+                        shown_rec = min(received, total - 1) if (norm_expected and total > 1) else received
+                        progress_cb(shown_rec, total, received / elapsed)
                         last_emit = now
                 total_elapsed = max(time.monotonic() - t0, 0.01)
                 avg_speed = received / total_elapsed
@@ -193,14 +217,14 @@ def download_https_atomic(
                 f"Téléchargement incomplet pour {dest_path.name} ({received} / {total} octets reçus)."
             )
 
-        if progress_cb:
-            progress_cb(received, total if total > 0 else received, avg_speed)
-
         if norm_expected and hasher.hexdigest().lower() != norm_expected:
             raise ValueError(
                 f"Échec de vérification SHA-256 pour {dest_path.name} "
                 f"(obtenu={hasher.hexdigest().lower()}, attendu={norm_expected})."
             )
+
+        if progress_cb:
+            progress_cb(received, total if total > 0 else received, avg_speed)
 
         os.replace(tmp_path, dest_path)
         return dest_path

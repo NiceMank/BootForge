@@ -341,8 +341,77 @@ def ensure_uefi_ntfs_image() -> Path:
     )
 
 
+def validate_and_plan_ventoy_isos(
+    add_isos: List[str],
+    remove_isos: List[str],
+    vroot: Path,
+    free_bytes: int,
+    extra_needed_bytes: int = 0,
+    emit_log_fn: Optional[Any] = None,
+) -> tuple[List[tuple[Path, Path, int]], int]:
+    """Validate Ventoy ISO sources, detect basename collisions, and verify net free space BEFORE mutating.
+
+    Returns (copy_plan, total_bytes_to_copy).
+    """
+    import errno
+
+    seen_names: Dict[str, str] = {}
+    copy_plan: List[tuple[Path, Path, int]] = []
+    reclaimed_bytes = 0
+    vroot_resolved = vroot.resolve()
+
+    # Account for space reclaimed by removed ISOs
+    remove_norms = set()
+    for rel in remove_isos:
+        norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
+        remove_norms.add(norm.lower())
+        target_file = (vroot_resolved / norm).resolve()
+        if target_file != vroot_resolved and target_file.is_relative_to(vroot_resolved) and target_file.is_file():
+            reclaimed_bytes += target_file.stat().st_size
+
+    needed_bytes = max(0, extra_needed_bytes)
+    for raw_p in add_isos:
+        src_p = Path(os.path.realpath(str(raw_p)))
+        if not src_p.is_file():
+            raise FileNotFoundError(f"Image ISO introuvable : {raw_p}")
+        key = src_p.name.lower()
+        if key in seen_names:
+            raise ValueError(
+                f"Collision de nom de fichier ISO ({src_p.name}) : {seen_names[key]} et {src_p}."
+            )
+        seen_names[key] = str(src_p)
+        src_size = src_p.stat().st_size
+        dst_p = vroot / src_p.name
+
+        if dst_p.is_file():
+            dst_size = dst_p.stat().st_size
+            # Skip recounting an existing ISO on USB that matches exact size
+            if dst_size == src_size and key not in remove_norms:
+                if emit_log_fn is not None:
+                    emit_log_fn("info", f"ISO déjà présente à l’identique (taille {src_size} o), non recomptée : {src_p.name}")
+                copy_plan.append((src_p, dst_p, src_size))
+                continue
+            if key not in remove_norms:
+                reclaimed_bytes += dst_size
+
+        copy_plan.append((src_p, dst_p, src_size))
+        needed_bytes += src_size
+
+    net_needed = max(0, needed_bytes - reclaimed_bytes)
+    if net_needed > free_bytes:
+        raise OSError(
+            errno.ENOSPC,
+            f"Espace insuffisant sur la partition Ventoy ({net_needed // (1024**2)} Mo nets requis, {free_bytes // (1024**2)} Mo libres).",
+            str(vroot),
+        )
+    total_to_copy = sum(item[2] for item in copy_plan)
+    return copy_plan, total_to_copy
+
+
 def copy_with_progress(src: Path, dst: Path, base_pct: float, span_pct: float, label: str) -> None:
-    """Copy a large file (e.g. ISO or .img) with real-time throughput & progress events."""
+    """Atomically copy a large file via exclusive temp + fsync + os.replace (never truncates existing dst)."""
+    from engine.proc_control import fsync_directory
+
     total = src.stat().st_size
     copied = 0
     chunk_size = 4 * 1024 * 1024
@@ -350,29 +419,49 @@ def copy_with_progress(src: Path, dst: Path, base_pct: float, span_pct: float, l
     last_emit = t0
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(src, "rb") as fin, open(dst, "wb") as fout:
-        while True:
-            buf = fin.read(chunk_size)
-            if not buf:
-                break
-            fout.write(buf)
-            copied += len(buf)
-            now = time.monotonic()
-            if now - last_emit >= 0.25 or copied == total:
-                elapsed = max(now - t0, 0.001)
-                speed = copied / elapsed
-                pct = base_pct + (copied / max(total, 1)) * span_pct
-                mb_done = copied / (1024 * 1024)
-                mb_tot = total / (1024 * 1024)
-                emit_progress(
-                    pct,
-                    "copying",
-                    f"{label} : {mb_done:.0f} / {mb_tot:.0f} Mo ({speed / (1024*1024):.1f} Mo/s)",
-                    speed_bps=speed,
-                )
-                last_emit = now
-        fout.flush()
-        os.fsync(fout.fileno())
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".part", dir=str(dst.parent))
+    tmp_p = Path(tmp_name)
+    try:
+        with open(src, "rb") as fin, os.fdopen(fd, "wb") as fout:
+            fd = -1
+            while True:
+                _check_cancelled()
+                buf = fin.read(chunk_size)
+                if not buf:
+                    break
+                fout.write(buf)
+                copied += len(buf)
+                now = time.monotonic()
+                if now - last_emit >= 0.25 or copied == total:
+                    elapsed = max(now - t0, 0.001)
+                    speed = copied / elapsed
+                    pct = base_pct + (copied / max(total, 1)) * span_pct
+                    mb_done = copied / (1024 * 1024)
+                    mb_tot = total / (1024 * 1024)
+                    emit_progress(
+                        pct,
+                        "copying",
+                        f"{label} : {mb_done:.0f} / {mb_tot:.0f} Mo ({speed / (1024*1024):.1f} Mo/s)",
+                        speed_bps=speed,
+                    )
+                    last_emit = now
+            fout.flush()
+            os.fsync(fout.fileno())
+        if copied != total:
+            raise OSError(f"Copie incomplète pour {dst.name} ({copied} / {total} octets).")
+        os.replace(tmp_p, dst)
+        fsync_directory(dst.parent)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def copy_tree_with_progress(
@@ -381,21 +470,48 @@ def copy_tree_with_progress(
     base_pct: float,
     span_pct: float,
     exclude_path: Optional[Path] = None,
-) -> None:
-    """Copy extracted ISO file tree cleanly with byte-accurate progress telemetry."""
+    check_case_collisions: bool = True,
+) -> List[str]:
+    """Copy extracted ISO file tree safely, logging skipped entries, checking FAT case collisions, and fsyncing."""
     all_files: List[tuple[Path, Path, int]] = []
+    skipped: List[str] = []
+    seen_case_paths: Dict[str, str] = {}
     total_bytes = 0
+
     for root, dirs, files in os.walk(src_dir, followlinks=False):
-        dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+        kept_dirs: List[str] = []
+        for d in dirs:
+            dp = Path(root) / d
+            if dp.is_symlink():
+                rel_s = str(dp.relative_to(src_dir))
+                skipped.append(rel_s)
+                emit_log("warn", f"Lien symbolique (dossier) ignoré : {rel_s}")
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs
+
         rel_root = Path(root).relative_to(src_dir)
-        (dst_dir / rel_root).mkdir(parents=True, exist_ok=True)
         for fname in files:
             sfile = Path(root) / fname
-            if sfile.is_symlink() or not sfile.is_file():
-                continue
             if exclude_path is not None and sfile == exclude_path:
                 continue
-            dfile = dst_dir / rel_root / fname
+            rel_file = rel_root / fname
+            if sfile.is_symlink():
+                skipped.append(str(rel_file))
+                emit_log("warn", f"Lien symbolique ignoré (sécurité boot) : {rel_file}")
+                continue
+            if not sfile.is_file():
+                skipped.append(str(rel_file))
+                emit_log("warn", f"Entrée non régulière ignorée : {rel_file}")
+                continue
+            if check_case_collisions:
+                key = str(rel_file).lower()
+                if key in seen_case_paths:
+                    raise ValueError(
+                        f"Collision de casse détectée (incompatible FAT/exFAT) : {seen_case_paths[key]} vs {rel_file}"
+                    )
+                seen_case_paths[key] = str(rel_file)
+            dfile = dst_dir / rel_file
             fsize = sfile.stat().st_size
             all_files.append((sfile, dfile, fsize))
             total_bytes += fsize
@@ -406,8 +522,10 @@ def copy_tree_with_progress(
     chunk_size = 2 * 1024 * 1024
 
     for sfile, dfile, _fsize in all_files:
+        dfile.parent.mkdir(parents=True, exist_ok=True)
         with open(sfile, "rb") as fin, open(dfile, "wb") as fout:
             while True:
+                _check_cancelled()
                 buf = fin.read(chunk_size)
                 if not buf:
                     break
@@ -426,7 +544,11 @@ def copy_tree_with_progress(
                     )
                     last_emit = now
             fout.flush()
+            os.fsync(fout.fileno())
+    if skipped:
+        emit_log("warn", f"{len(skipped)} élément(s) ignoré(s) pendant la copie de l’arborescence.")
     emit_progress(base_pct + span_pct, "sync", "Synchronisation des tampons disques...")
+    return skipped
 
 
 def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
@@ -669,6 +791,17 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         emit_progress(100, "done", "Simulation Ventoy (dry-run) validée.")
         return
 
+    if add_isos:
+        pre_seen: Dict[str, str] = {}
+        for raw_p in add_isos:
+            sp = Path(os.path.realpath(str(raw_p)))
+            if not sp.is_file():
+                raise FileNotFoundError(f"Image ISO introuvable : {raw_p}")
+            key = sp.name.lower()
+            if key in pre_seen:
+                raise ValueError(f"Collision de nom de fichier ISO ({sp.name}) : {pre_seen[key]} et {sp}.")
+            pre_seen[key] = str(sp)
+
     if action in ("ventoy_install", "ventoy_update"):
         emit_progress(4, "ventoy-fetch", "Vérification / téléchargement de Ventoy...")
         ventoy_dir = find_cached_ventoy_dir() or download_and_extract_ventoy(
@@ -732,6 +865,18 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         vdir = vroot / "ventoy"
         vdir.mkdir(parents=True, exist_ok=True)
 
+        # 0. Pre-validate all ISO sources, basename collisions, and net free space BEFORE any mutation
+        persist_needed = sum(int(p.get("size_mb") or 2048) * 1024 * 1024 for p in new_persistences)
+        free_bytes = shutil.disk_usage(vroot).free
+        copy_plan, total_iso_bytes = validate_and_plan_ventoy_isos(
+            [str(p) for p in add_isos],
+            [str(r) for r in remove_isos],
+            vroot,
+            free_bytes=free_bytes,
+            extra_needed_bytes=persist_needed,
+            emit_log_fn=emit_log,
+        )
+
         # 1. Remove requested ISOs
         vroot_resolved = vroot.resolve()
         for rel in remove_isos:
@@ -785,22 +930,13 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         tmp_vj.write_text(vjson_txt, encoding="utf-8")
         os.replace(tmp_vj, vdir / "ventoy.json")
 
-        # 5. Copy new ISOs onto the Ventoy partition (pre-check available space)
-        if add_isos:
-            total_iso_bytes = sum(os.path.getsize(os.path.realpath(p)) for p in add_isos if os.path.isfile(p))
-            free_bytes = shutil.disk_usage(vroot).free
-            if total_iso_bytes > free_bytes:
-                raise OSError(
-                    f"Espace insuffisant sur la partition Ventoy ({total_iso_bytes // (1024**2)} Mo requis, {free_bytes // (1024**2)} Mo libres)."
-                )
+        # 5. Copy validated ISOs atomically onto the Ventoy partition
+        if copy_plan:
             span = 50.0
             cursor_pct = 47.0
-            for raw_p in add_isos:
-                src_p = Path(os.path.realpath(str(raw_p)))
-                if not src_p.is_file():
-                    continue
-                item_span = (src_p.stat().st_size / max(total_iso_bytes, 1)) * span
-                copy_with_progress(src_p, vroot / src_p.name, cursor_pct, item_span, f"ISO {src_p.name}")
+            for src_p, dst_p, src_size in copy_plan:
+                item_span = (src_size / max(total_iso_bytes, 1)) * span
+                copy_with_progress(src_p, dst_p, cursor_pct, item_span, f"ISO {src_p.name}")
                 cursor_pct += item_span
 
         emit_progress(98, "sync", "Synchronisation des écritures sur la clé USB...")

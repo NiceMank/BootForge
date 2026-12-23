@@ -811,20 +811,46 @@ def execute_win_flash_direct(
 
         if split_wim:
             all_files: List[tuple[Path, Path, int]] = []
+            seen_case_paths: Dict[str, str] = {}
+            skipped_items: List[str] = []
             for root, dirs, files in os.walk(iso_root, followlinks=False):
-                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+                kept_dirs: List[str] = []
+                for d in dirs:
+                    dp = Path(root) / d
+                    if dp.is_symlink():
+                        rel_s = str(dp.relative_to(iso_root))
+                        skipped_items.append(rel_s)
+                        emit_log("warn", f"Lien symbolique (dossier) ignoré : {rel_s}")
+                    else:
+                        kept_dirs.append(d)
+                dirs[:] = kept_dirs
                 rel = Path(root).relative_to(iso_root)
-                (usb_root / rel).mkdir(parents=True, exist_ok=True)
                 for fn in files:
                     sf = Path(root) / fn
-                    if sf.is_symlink() or not sf.is_file() or sf == install_wim:
+                    if sf == install_wim:
                         continue
-                    all_files.append((sf, usb_root / rel / fn, sf.stat().st_size))
+                    rel_file = rel / fn
+                    if sf.is_symlink():
+                        skipped_items.append(str(rel_file))
+                        emit_log("warn", f"Lien symbolique ignoré (sécurité boot) : {rel_file}")
+                        continue
+                    if not sf.is_file():
+                        skipped_items.append(str(rel_file))
+                        emit_log("warn", f"Entrée non régulière ignorée : {rel_file}")
+                        continue
+                    key = str(rel_file).lower()
+                    if key in seen_case_paths:
+                        raise ValueError(
+                            f"Collision de casse détectée (incompatible FAT32) : {seen_case_paths[key]} vs {rel_file}"
+                        )
+                    seen_case_paths[key] = str(rel_file)
+                    all_files.append((sf, usb_root / rel_file, sf.stat().st_size))
             total_b = sum(x[2] for x in all_files)
             done_b = 0
             t0 = time.monotonic()
             last_emit = t0
             for sf, df, _sz in all_files:
+                df.parent.mkdir(parents=True, exist_ok=True)
                 with open(sf, "rb") as fin, open(df, "wb") as fout:
                     while True:
                         buf = fin.read(2 * 1024 * 1024)
@@ -843,6 +869,10 @@ def execute_win_flash_direct(
                                 speed_bps=speed,
                             )
                             last_emit = now
+                    fout.flush()
+                    os.fsync(fout.fileno())
+            if skipped_items:
+                emit_log("warn", f"{len(skipped_items)} élément(s) ignoré(s) pendant la copie split_wim.")
 
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (DISM 3800 Mo)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
@@ -934,6 +964,17 @@ def execute_win_ventoy(
             "La création de fichiers .dat ext4 sous Windows requiert Ventoy Live / Linux ou l'outil CreatePersistentImg.sh."
         )
 
+    if add_isos:
+        pre_seen: Dict[str, str] = {}
+        for raw_p in add_isos:
+            sp = Path(os.path.realpath(str(raw_p)))
+            if not sp.is_file():
+                raise FileNotFoundError(f"Image ISO introuvable : {raw_p}")
+            key = sp.name.lower()
+            if key in pre_seen:
+                raise ValueError(f"Collision de nom de fichier ISO ({sp.name}) : {pre_seen[key]} et {sp}.")
+            pre_seen[key] = str(sp)
+
     if action in ("ventoy_install", "ventoy_update"):
         emit_progress(4, "ventoy-fetch", "Vérification / téléchargement de Ventoy pour Windows...")
         ventoy_dir = find_cached_ventoy_windows_dir() or download_and_extract_ventoy_windows(
@@ -979,6 +1020,17 @@ def execute_win_ventoy(
     vdir = vroot / "ventoy"
     vdir.mkdir(parents=True, exist_ok=True)
 
+    from engine.bootforge_engine import validate_and_plan_ventoy_isos
+
+    free_bytes = shutil.disk_usage(vroot).free
+    copy_plan, total_iso_bytes = validate_and_plan_ventoy_isos(
+        [str(p) for p in add_isos],
+        [str(r) for r in remove_isos],
+        vroot,
+        free_bytes=free_bytes,
+        emit_log_fn=emit_log,
+    )
+
     vroot_resolved = vroot.resolve()
     for rel in remove_isos:
         norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
@@ -1003,21 +1055,12 @@ def execute_win_ventoy(
     tmp_vj.write_text(json.dumps(vjson_obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp_vj, vdir / "ventoy.json")
 
-    if add_isos:
-        total_iso_bytes = sum(os.path.getsize(os.path.realpath(p)) for p in add_isos if os.path.isfile(p))
-        free_bytes = shutil.disk_usage(vroot).free
-        if total_iso_bytes > free_bytes:
-            raise OSError(
-                f"Espace insuffisant sur la partition Ventoy ({total_iso_bytes // (1024**2)} Mo requis, {free_bytes // (1024**2)} Mo libres)."
-            )
+    if copy_plan:
         span = 50.0
         cursor_pct = 47.0
-        for raw_p in add_isos:
-            src_p = Path(os.path.realpath(str(raw_p)))
-            if not src_p.is_file():
-                continue
-            item_span = (src_p.stat().st_size / max(total_iso_bytes, 1)) * span
-            copy_with_progress(src_p, vroot / src_p.name, cursor_pct, item_span, f"ISO {src_p.name}")
+        for src_p, dst_p, src_size in copy_plan:
+            item_span = (src_size / max(total_iso_bytes, 1)) * span
+            copy_with_progress(src_p, dst_p, cursor_pct, item_span, f"ISO {src_p.name}")
             cursor_pct += item_span
 
     emit_progress(100, "done", "Configuration Multi-Boot Ventoy terminée avec succès !")
