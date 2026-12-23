@@ -441,10 +441,10 @@ class Phase2RegressionTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_win_backend_error_handling_lock_cleanup_badblocks_and_overflow(self) -> None:
         # 1. _run_diskpart non-zero exit & TimeoutExpired clean temp script file
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["diskpart"], 5, "ERR", "Access Denied")):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", return_value=subprocess.CompletedProcess(["diskpart"], 5, "ERR", "Access Denied")):
             with self.assertRaises(RuntimeError):
                 win_backend._run_diskpart(["select disk 2", "clean", "exit"], lambda *a: None)
-        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("diskpart", 180)):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", side_effect=subprocess.TimeoutExpired("diskpart", 180)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 win_backend._run_diskpart(["list disk"], lambda *a: None)
 

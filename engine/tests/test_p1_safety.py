@@ -139,6 +139,11 @@ class P1CancelAndCloseTests(unittest.TestCase):
         self.assertTrue(done)
         self.assertFalse(started_engine.is_set(), "Engine must NOT start after cancel arrived before launch!")
 
+    def tearDown(self) -> None:
+        from engine.proc_control import get_global_registry
+
+        get_global_registry().reset()
+
     def test_win_uac_cancel_signals_cancel_file_before_terminate(self) -> None:
         from bootforge_win import backend as win_backend
 

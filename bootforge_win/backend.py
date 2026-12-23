@@ -134,6 +134,7 @@ class WinTaskController(QObject):
         super().__init__(parent)
         self._lock = threading.Lock()
         self._busy = False
+        self._is_engine_job = False
         self._cancel_flag = threading.Event()
         self._active_proc: Optional[subprocess.Popen] = None
         self._worker_thread: Optional[threading.Thread] = None
@@ -153,10 +154,12 @@ class WinTaskController(QObject):
         from engine.proc_control import get_global_registry, terminate_process_tree
 
         self._cancel_flag.set()
-        get_global_registry().request_cancel()
         with self._lock:
             proc = self._active_proc
             channel = self._cancel_channel
+            is_engine = self._is_engine_job
+        if is_engine:
+            get_global_registry().request_cancel()
         if channel is not None:
             channel.signal_cancel()
         if proc is not None and proc.poll() is None:
@@ -185,16 +188,18 @@ class WinTaskController(QObject):
         from engine.proc_control import get_global_registry, terminate_process_tree
 
         self._cancel_flag.set()
-        get_global_registry().request_cancel()
         with self._lock:
             proc = self._active_proc
             channel = self._cancel_channel
+            is_engine = self._is_engine_job
+        if is_engine:
+            get_global_registry().request_cancel()
         if channel is not None:
             channel.signal_cancel()
         proc_dead = True
         if proc is not None and proc.poll() is None:
             proc_dead = terminate_process_tree(proc, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
-        if not get_global_registry().terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec):
+        if is_engine and not get_global_registry().terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec):
             proc_dead = False
         thread_done = self.wait_all(timeout_ms=timeout_ms)
         return proc_dead and thread_done
@@ -211,6 +216,7 @@ class WinTaskController(QObject):
             if self._busy:
                 return False
             self._busy = True
+            self._is_engine_job = True
             self._cancel_flag.clear()
             cancel_channel = CancelChannel()
             self._cancel_channel = cancel_channel
@@ -302,6 +308,7 @@ class WinTaskController(QObject):
                 with self._lock:
                     self._active_proc = None
                     self._cancel_channel = None
+                    self._is_engine_job = False
                 self._set_busy(False)
                 cancel_channel.cleanup()
                 for p in (job_file, event_file):
