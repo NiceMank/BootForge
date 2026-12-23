@@ -49,7 +49,12 @@ class BackupSafetyTests(unittest.TestCase):
 
             out_img = Path(td) / "backup.img"
             planted_link = Path(td) / f".{out_img.name}.part"
-            os.symlink(canary, planted_link)
+            try:
+                os.symlink(canary, planted_link)
+            except OSError as exc:
+                if os.name != "posix":
+                    self.skipTest(f"os.symlink indisponible sans privilège Windows : {exc}")
+                raise
 
             dev = _fake_dev(str(src), len(payload))
             job = {"action": "usb_backup_img", "device": str(src), "output_path": str(out_img), "compress_gz": False}

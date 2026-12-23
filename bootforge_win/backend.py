@@ -96,8 +96,11 @@ class AsyncHelper(QObject):
 
     def wait_all(self, timeout_ms: int = 25000) -> None:
         for t in list(self._threads):
-            if t.isRunning():
-                t.wait(timeout_ms)
+            try:
+                if t.isRunning():
+                    t.wait(timeout_ms)
+            except RuntimeError:
+                continue
 
 
 def read_ventoy_state_for_device(device: Dict[str, Any]) -> Dict[str, Any]:

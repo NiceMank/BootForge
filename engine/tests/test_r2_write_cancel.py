@@ -12,30 +12,10 @@ from unittest import mock
 from engine import bootforge_engine, proc_control, win_backend
 
 
-def _has_gtk() -> bool:
-    try:
-        import gi
+from engine.tests._guards import has_gtk4_adw, has_pyqt6_gui
 
-        gi.require_version("Gtk", "4.0")
-        gi.require_version("Adw", "1")
-        from gi.repository import Adw, GLib, Gtk  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
-def _has_pyqt6() -> bool:
-    try:
-        from PyQt6 import QtCore  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
-_HAS_GTK = _has_gtk()
-_HAS_PYQT6 = _has_pyqt6()
+_HAS_GTK = has_gtk4_adw()
+_HAS_PYQT6 = has_pyqt6_gui()
 
 
 class R2WriteCancelTests(unittest.TestCase):

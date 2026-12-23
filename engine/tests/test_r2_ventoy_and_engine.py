@@ -175,6 +175,7 @@ class R2EngineReservesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 proc_control.write_backup_stream_atomic(str(src), str(dst), expected_total_bytes=0)
 
+    @unittest.skipUnless(os.name == "posix", "Système de fichiers sensible à la casse requis")
     def test_p2_5_copy_tree_detects_directory_case_collision(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "src"

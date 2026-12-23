@@ -97,8 +97,8 @@ class P1ConfirmAndRaceTests(unittest.TestCase):
             disk_utils.verify_device_identity(dev_a, None, require_identity=True)
 
     @unittest.skipUnless(
-        __import__("importlib").util.find_spec("gi") is not None,
-        "GTK4/gi non disponible dans cet environnement",
+        __import__("engine.tests._guards", fromlist=["has_gtk4_adw"]).has_gtk4_adw(),
+        "GTK4/Adw non disponible dans cet environnement",
     )
     def test_gtk_controller_releases_busy_even_when_on_done_raises(self) -> None:
         from bootforge_ui import backend as gtk_backend

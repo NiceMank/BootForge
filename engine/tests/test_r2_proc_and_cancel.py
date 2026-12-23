@@ -17,6 +17,7 @@ from engine.proc_control import ProcessRegistry, popen_new_group_kwargs, termina
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@unittest.skipUnless(os.name == "posix", "Signaux POSIX (SIGTERM/SIGKILL/killpg) requis")
 class R2ProcessGroupAndSignalTests(unittest.TestCase):
     def test_terminate_process_tree_stops_grandchild_even_when_leader_exits_on_sigterm(self) -> None:
         """Counterexample R2-2: leader dies immediately on SIGTERM, grandchild ignores SIGTERM and keeps writing."""

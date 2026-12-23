@@ -35,6 +35,7 @@ def _has_gtk4_adw() -> bool:
 class R3CopyTreeAndSplitWimTests(unittest.TestCase):
     """R3-5: File-vs-directory case collisions, dir metadata logging, split-WIM unification, Win driver symlink logging."""
 
+    @unittest.skipUnless(os.name == "posix", "Système de fichiers sensible à la casse requis")
     def test_copy_tree_rejects_file_vs_dir_case_collision(self) -> None:
         """Counterexample R3-5: file 'EFI' colliding with directory 'efi/boot.txt' must raise ValueError."""
         proc_control.get_global_registry().reset(force=True)

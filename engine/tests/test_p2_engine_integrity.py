@@ -121,6 +121,7 @@ class P2VentoyPrecheckAndAtomicCopyTests(unittest.TestCase):
 class P2CopyTreeSafetyTests(unittest.TestCase):
     """P2-5: copy_tree_with_progress logs skipped entries, detects FAT case collisions, fsyncs before 100%."""
 
+    @unittest.skipUnless(os.name == "posix", "Symlinks POSIX et FS sensible à la casse requis")
     def test_copy_tree_reports_skipped_symlinks_and_detects_case_collision(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "src"
@@ -156,8 +157,8 @@ class P2WinHashCancelTests(unittest.TestCase):
     """P2-2: Windows compute_hashes wires cancel_check and stops mid-hash."""
 
     @unittest.skipUnless(
-        __import__("importlib").util.find_spec("PyQt6") is not None,
-        "PyQt6 non disponible dans cet environnement",
+        __import__("engine.tests._guards", fromlist=["has_pyqt6_gui"]).has_pyqt6_gui(),
+        "PyQt6 GUI non disponible dans cet environnement",
     )
     def test_win_hash_check_cancels_mid_stream(self) -> None:
         from PyQt6.QtCore import Qt, QCoreApplication

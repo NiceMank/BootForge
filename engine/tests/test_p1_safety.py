@@ -23,30 +23,11 @@ from engine.proc_control import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _check_gtk() -> bool:
-    try:
-        import gi
+from engine.tests._guards import has_gtk4_adw, has_pyqt6_gui, is_posix
 
-        gi.require_version("Gtk", "4.0")
-        gi.require_version("Adw", "1")
-        from gi.repository import Adw, GLib, Gtk  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
-def _check_pyqt6() -> bool:
-    try:
-        from PyQt6 import QtCore  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
-_HAS_GTK = _check_gtk()
-_HAS_PYQT6 = _check_pyqt6()
+_HAS_GTK = has_gtk4_adw()
+_HAS_PYQT6 = has_pyqt6_gui()
+_IS_POSIX = is_posix()
 
 
 class P1CancelAndCloseTests(unittest.TestCase):
@@ -92,7 +73,7 @@ class P1CancelAndCloseTests(unittest.TestCase):
         self.assertFalse(popen_called.is_set(), "Popen must NOT be launched after cancel arrived!")
         self.assertEqual(done_args[0][0], False)
 
-    @unittest.skipUnless(_HAS_GTK, "GTK4/gi non disponible dans cet environnement")
+    @unittest.skipUnless(_HAS_GTK and _IS_POSIX, "GTK4/gi et signaux POSIX requis")
     def test_gtk_cancel_kills_process_ignoring_sigterm(self) -> None:
         from bootforge_ui import backend as gtk_backend
 
@@ -181,6 +162,7 @@ class P1CancelAndCloseTests(unittest.TestCase):
         R2WriteCancelTests("test_win_uac_cancel_exercises_fakes_and_signals_before_terminate").test_win_uac_cancel_exercises_fakes_and_signals_before_terminate()
 
 
+@unittest.skipUnless(_IS_POSIX, "Signaux POSIX (SIGTERM/SIGINT/killpg) requis")
 class P1ProcessGroupRelayTests(unittest.TestCase):
     """P1-3: Full SIGTERM/SIGINT relay with process group & kill escalation."""
 
