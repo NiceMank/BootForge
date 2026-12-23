@@ -836,76 +836,22 @@ def execute_win_flash_direct(
                 raise RuntimeError("install.wim dépasse 4 Go : choisissez NTFS + UEFI:NTFS.")
 
         if split_wim:
-            all_files: List[tuple[Path, Path, int]] = []
-            seen_case_paths: Dict[str, str] = {}
-            skipped_items: List[str] = []
-            for root, dirs, files in os.walk(iso_root, followlinks=False):
-                kept_dirs: List[str] = []
-                for d in dirs:
-                    dp = Path(root) / d
-                    if dp.is_symlink():
-                        rel_s = str(dp.relative_to(iso_root))
-                        skipped_items.append(rel_s)
-                        emit_log("warn", f"Lien symbolique (dossier) ignoré : {rel_s}")
-                    else:
-                        kept_dirs.append(d)
-                dirs[:] = kept_dirs
-                rel = Path(root).relative_to(iso_root)
-                for fn in files:
-                    sf = Path(root) / fn
-                    if sf == install_wim:
-                        continue
-                    rel_file = rel / fn
-                    if sf.is_symlink():
-                        skipped_items.append(str(rel_file))
-                        emit_log("warn", f"Lien symbolique ignoré (sécurité boot) : {rel_file}")
-                        continue
-                    if not sf.is_file():
-                        skipped_items.append(str(rel_file))
-                        emit_log("warn", f"Entrée non régulière ignorée : {rel_file}")
-                        continue
-                    key = str(rel_file).lower()
-                    if key in seen_case_paths:
-                        raise ValueError(
-                            f"Collision de casse détectée (incompatible FAT32) : {seen_case_paths[key]} vs {rel_file}"
-                        )
-                    seen_case_paths[key] = str(rel_file)
-                    all_files.append((sf, usb_root / rel_file, sf.stat().st_size))
-            total_b = sum(x[2] for x in all_files)
-            done_b = 0
-            t0 = time.monotonic()
-            last_emit = t0
             from engine.proc_control import get_global_registry
 
             _reg = get_global_registry()
-            for sf, df, _sz in all_files:
-                if _reg.is_cancelled():
-                    raise InterruptedError("Copie split_wim annulée par l'utilisateur.")
-                df.parent.mkdir(parents=True, exist_ok=True)
-                with open(sf, "rb") as fin, open(df, "wb") as fout:
-                    while True:
-                        if _reg.is_cancelled():
-                            raise InterruptedError("Copie split_wim annulée par l'utilisateur.")
-                        buf = fin.read(2 * 1024 * 1024)
-                        if not buf:
-                            break
-                        fout.write(buf)
-                        done_b += len(buf)
-                        now = time.monotonic()
-                        if now - last_emit >= 0.2 or done_b == total_b:
-                            elapsed = max(now - t0, 0.001)
-                            speed = done_b / elapsed
-                            emit_progress(
-                                25 + (done_b / max(total_b, 1)) * 35,
-                                "copying",
-                                f"Copie {sf.name} ({done_b / (1024**3):.2f} / {total_b / (1024**3):.2f} Go)",
-                                speed_bps=speed,
-                            )
-                            last_emit = now
-                    fout.flush()
-                    os.fsync(fout.fileno())
-            if skipped_items:
-                emit_log("warn", f"{len(skipped_items)} élément(s) ignoré(s) pendant la copie split_wim.")
+            skipped_entries = (
+                copy_tree_with_progress(
+                    iso_root,
+                    usb_root,
+                    25.0,
+                    35.0,
+                    exclude_path=install_wim,
+                )
+                or []
+            )
+            if skipped_entries:
+                emit("copy_warning", count=len(skipped_entries), skipped=skipped_entries[:50])
+                emit_log("warn", f"Attention : {len(skipped_entries)} élément(s) non copié(s) pendant la copie split_wim.")
 
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (DISM 3800 Mo)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)

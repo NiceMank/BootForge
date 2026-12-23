@@ -82,6 +82,7 @@ class BootForgeMainWindow(QMainWindow):
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._refresh_gen = 0
         self._deferred_hotplug_refresh = False
+        self._job_copy_warnings = 0
         self._allow_close_now = False
 
         self._hotplug_timer = QTimer(self)
@@ -648,6 +649,7 @@ class BootForgeMainWindow(QMainWindow):
             self.show_toast(t("app_job_busy"))
             return False
 
+        self._job_copy_warnings = 0
         started = self._task_ctrl.run_engine_job(job, dry_run)
         if not started:
             self.show_toast(t("app_job_busy"))
@@ -684,6 +686,15 @@ class BootForgeMainWindow(QMainWindow):
                 self._lbl_speed.setVisible(True)
             else:
                 self._lbl_speed.setVisible(False)
+        elif etype == "copy_warning":
+            skipped = list(ev.get("skipped") or [])
+            cnt = int(ev.get("count") or len(skipped) or 1)
+            self._job_copy_warnings += cnt
+            preview = ", ".join(str(x) for x in skipped[:5])
+            if len(skipped) > 5:
+                preview += ", ..."
+            self.append_log("warn", t("status_copy_warning_log", count=cnt, items=preview or "—"))
+            self._lbl_status_badge.setText(t("status_badge_done_warn"))
         elif etype == "log":
             self.append_log(str(ev.get("level") or "info"), str(ev.get("message") or ""))
         elif etype == "error":
@@ -704,8 +715,14 @@ class BootForgeMainWindow(QMainWindow):
         if ok and not still_locked:
             self._progress_bar.setValue(100)
             self._lbl_pct.setText("100 %")
-            self._lbl_status_badge.setText(t("status_badge_done"))
-            self.show_toast(t("ui_093"), level="success")
+            if self._job_copy_warnings > 0:
+                warn_msg = t("status_done_with_warnings_toast", count=self._job_copy_warnings)
+                self._lbl_status_badge.setText(t("status_badge_done_warn"))
+                self._lbl_status_msg.setText(warn_msg)
+                self.show_toast(warn_msg, level="warn")
+            else:
+                self._lbl_status_badge.setText(t("status_badge_done"))
+                self.show_toast(t("ui_093"), level="success")
         else:
             self._lbl_status_badge.setText(t("status_badge_error"))
             if err_msg:

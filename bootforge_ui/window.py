@@ -65,6 +65,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
         self._hotplug_timer_id = 0
         self._refresh_gen = 0
         self._deferred_hotplug_refresh = False
+        self._job_copy_warnings = 0
         self._allow_close_now = False
 
         prefs = load_prefs()
@@ -792,6 +793,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self.show_toast(t("app_job_busy"))
             return False
 
+        self._job_copy_warnings = 0
         done_fired = False
 
         def _done(ok: bool, exit_code: int) -> None:
@@ -802,8 +804,14 @@ class BootForgeWindow(Adw.ApplicationWindow):
             if ok:
                 self._progress_bar.set_fraction(1.0)
                 self._pct_lbl.set_label("100 %")
-                self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
-                self.show_toast("Simulation validée sans écriture." if dry_run else "Opération terminée avec succès !")
+                if self._job_copy_warnings > 0:
+                    warn_msg = t("status_done_with_warnings_toast", count=self._job_copy_warnings)
+                    self._set_status_badge(t("status_badge_done_warn"), "bf-pill-warn", show_pill=(not self._simple_mode))
+                    self._status_msg.set_label(warn_msg)
+                    self.show_toast(warn_msg)
+                else:
+                    self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
+                    self.show_toast("Simulation validée sans écriture." if dry_run else "Opération terminée avec succès !")
             else:
                 self._set_status_badge(t("status_badge_error"), "bf-pill-err", show_pill=(not self._simple_mode))
                 if self._simple_mode:
@@ -888,9 +896,21 @@ class BootForgeWindow(Adw.ApplicationWindow):
                 self._speed_lbl.set_visible(False)
             stage = str(ev.get("stage") or "")
             if stage == "done":
-                self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
+                if self._job_copy_warnings > 0:
+                    self._set_status_badge(t("status_badge_done_warn"), "bf-pill-warn", show_pill=(not self._simple_mode))
+                else:
+                    self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
             else:
                 self._set_status_badge(stage.upper()[:10] or t("status_badge_running"), "bf-pill-cyan", show_pill=(not self._simple_mode))
+        elif etype == "copy_warning":
+            skipped = list(ev.get("skipped") or [])
+            cnt = int(ev.get("count") or len(skipped) or 1)
+            self._job_copy_warnings += cnt
+            preview = ", ".join(str(x) for x in skipped[:5])
+            if len(skipped) > 5:
+                preview += ", ..."
+            self.append_log("warn", t("status_copy_warning_log", count=cnt, items=preview or "—"))
+            self._set_status_badge(t("status_badge_done_warn"), "bf-pill-warn", show_pill=(not self._simple_mode))
         elif etype == "log":
             self.append_log(str(ev.get("level") or "info"), str(ev.get("message") or ""))
         elif etype == "error":

@@ -600,12 +600,12 @@ def copy_tree_with_progress(
     exclude_path: Optional[Path] = None,
     check_case_collisions: bool = True,
 ) -> List[str]:
-    """Copy extracted ISO file tree safely, logging skipped entries, checking FAT dir+file case collisions, preserving empty dirs, and fsyncing."""
+    """Copy extracted ISO file tree safely, logging skipped entries, checking FAT file/dir case collisions, preserving empty dirs & metadata, and fsyncing."""
     all_files: List[tuple[Path, Path, int]] = []
+    all_dirs: List[tuple[Path, Path]] = []
     empty_dirs: List[Path] = []
     skipped: List[str] = []
-    seen_case_paths: Dict[str, str] = {}
-    seen_case_dirs: Dict[str, str] = {}
+    seen_case_entries: Dict[str, str] = {}
     total_bytes = 0
 
     for root, dirs, files in os.walk(src_dir, followlinks=False):
@@ -620,11 +620,12 @@ def copy_tree_with_progress(
                 continue
             if check_case_collisions:
                 dkey = str(rel_d).lower()
-                if dkey in seen_case_dirs:
+                if dkey in seen_case_entries:
                     raise ValueError(
-                        f"Collision de casse de dossier détectée (incompatible FAT/exFAT) : {seen_case_dirs[dkey]} vs {rel_d}"
+                        f"Collision de casse détectée (incompatible FAT/exFAT) : {seen_case_entries[dkey]} vs {rel_d}"
                     )
-                seen_case_dirs[dkey] = str(rel_d)
+                seen_case_entries[dkey] = str(rel_d)
+            all_dirs.append((dp, dst_dir / rel_d))
             kept_dirs.append(d)
         dirs[:] = kept_dirs
 
@@ -646,11 +647,11 @@ def copy_tree_with_progress(
                 continue
             if check_case_collisions:
                 key = str(rel_file).lower()
-                if key in seen_case_paths:
+                if key in seen_case_entries:
                     raise ValueError(
-                        f"Collision de casse détectée (incompatible FAT/exFAT) : {seen_case_paths[key]} vs {rel_file}"
+                        f"Collision de casse détectée (incompatible FAT/exFAT) : {seen_case_entries[key]} vs {rel_file}"
                     )
-                seen_case_paths[key] = str(rel_file)
+                seen_case_entries[key] = str(rel_file)
             dfile = dst_dir / rel_file
             fsize = sfile.stat().st_size
             all_files.append((sfile, dfile, fsize))
@@ -664,7 +665,8 @@ def copy_tree_with_progress(
     t0 = time.monotonic()
     last_emit = t0
     chunk_size = 2 * 1024 * 1024
-    mode_loss_warned = 0
+    meta_loss_warned = 0
+    dir_meta_loss_warned = 0
 
     for sfile, dfile, _fsize in all_files:
         dfile.parent.mkdir(parents=True, exist_ok=True)
@@ -691,11 +693,21 @@ def copy_tree_with_progress(
             fout.flush()
             os.fsync(fout.fileno())
         try:
-            shutil.copymode(sfile, dfile)
+            shutil.copystat(sfile, dfile, follow_symlinks=False)
         except OSError:
-            mode_loss_warned += 1
-    if mode_loss_warned:
-        emit_log("warn", f"Métadonnées POSIX (chmod) non préservées pour {mode_loss_warned} fichier(s) (système de fichiers cible).")
+            meta_loss_warned += 1
+
+    for sd, dd in reversed(all_dirs):
+        if dd.is_dir():
+            try:
+                shutil.copystat(sd, dd, follow_symlinks=False)
+            except OSError:
+                dir_meta_loss_warned += 1
+
+    if meta_loss_warned:
+        emit_log("warn", f"Métadonnées fichier (mtime/mode) non préservées pour {meta_loss_warned} fichier(s) (système de fichiers cible).")
+    if dir_meta_loss_warned:
+        emit_log("warn", f"Métadonnées dossier (mtime/mode) non préservées pour {dir_meta_loss_warned} dossier(s) (système de fichiers cible).")
     if skipped:
         emit_log("warn", f"{len(skipped)} élément(s) ignoré(s) pendant la copie de l’arborescence.")
     emit_progress(base_pct + span_pct, "sync", "Synchronisation des tampons disques...")
@@ -910,7 +922,9 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         if driver_dir and os.path.isdir(os.path.realpath(driver_dir)):
             emit_progress(94, "drivers", "Injection du dossier de pilotes ($WinPEDriver$)...")
             dest_drv = usb_root / "$WinPEDriver$"
-            _copy_dir_no_symlinks(driver_dir, dest_drv)
+            drv_skipped = _copy_dir_no_symlinks(driver_dir, dest_drv)
+            if drv_skipped:
+                emit("copy_warning", count=len(drv_skipped), skipped=drv_skipped[:50])
 
         # Enable Linux persistence boot kernel flags if persistence partition created
         if "linux-persistence" in part_map and img_info["os_family"] == "linux":

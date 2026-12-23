@@ -1700,6 +1700,18 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "Confirmer et continuer",
         "en": "Confirm and continue",
     },
+    "status_badge_done_warn": {
+        "fr": "TERMINÉ (AVEC AVERTISSEMENTS)",
+        "en": "DONE (WITH WARNINGS)",
+    },
+    "status_done_with_warnings_toast": {
+        "fr": "Opération terminée avec {count} élément(s) ignoré(s) — consultez le journal.",
+        "en": "Operation completed with {count} skipped item(s) — check the log.",
+    },
+    "status_copy_warning_log": {
+        "fr": "Avertissement copie : {count} élément(s) ignoré(s) ({items})",
+        "en": "Copy warning: {count} item(s) skipped ({items})",
+    },
     "device_removed_notice": {
         "fr": "La clé USB sélectionnée a été débranchée. Choisissez un périphérique.",
         "en": "The selected USB drive was disconnected. Please choose a device.",
