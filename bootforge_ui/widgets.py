@@ -786,7 +786,15 @@ class UpdatesDialog(Adw.Dialog):
         self._row_ver.set_subtitle(t("update_status_checking"))
 
         def _worker() -> None:
-            res = check_for_update()
+            try:
+                res = check_for_update()
+            except Exception as exc:
+                res = UpdateCheckResult(
+                    status="error",
+                    current_version="",
+                    latest_version="",
+                    error_message=str(exc),
+                )
             GLib.idle_add(self._on_check_done, res)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -819,9 +827,14 @@ class UpdatesDialog(Adw.Dialog):
             self._btn_install.set_sensitive(False)
             self._btn_skip.set_visible(False)
 
+        if self._on_result_changed is not None:
+            self._on_result_changed(res)
+
     def _on_skip_clicked(self, *_args: Any) -> None:
         if self._result and self._result.latest_version:
             save_prefs({"skipped_version": self._result.latest_version})
+            if self._on_result_changed is not None:
+                self._on_result_changed(None)
             self.close()
 
     def _open_release_page(self, *_args: Any) -> None:

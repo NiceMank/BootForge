@@ -821,11 +821,21 @@ class BootForgeMainWindow(QMainWindow):
 
         self._async_helper.run_fn(check_for_update, _on_res, lambda _err: None)
 
+    def _sync_update_pill(self, res: Optional[UpdateCheckResult]) -> None:
+        self._latest_update_result = res
+        skipped = load_win_prefs().get("skipped_version", "")
+        if res and res.status == "available" and res.verified and res.latest_version != skipped:
+            self._btn_update_pill.setText(t("update_badge_ready", ver=res.latest_version))
+            self._btn_update_pill.setVisible(True)
+        else:
+            self._btn_update_pill.setVisible(False)
+
     def _open_updates(self) -> None:
         dlg = UpdatesWinDialog(
             is_busy_fn=self._task_ctrl.is_busy,
             on_toast=self.show_toast,
             initial_result=self._latest_update_result,
+            on_result_changed=self._sync_update_pill,
             parent=self,
         )
         dlg.exec()

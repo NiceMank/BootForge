@@ -524,6 +524,7 @@ class UpdatesWinDialog(QDialog):
         is_busy_fn: Callable[[], bool],
         on_toast: Callable[[str], None],
         initial_result: Optional[UpdateCheckResult] = None,
+        on_result_changed: Optional[Callable[[Optional[UpdateCheckResult]], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -531,6 +532,7 @@ class UpdatesWinDialog(QDialog):
         self.setMinimumSize(560, 440)
         self._is_busy = is_busy_fn
         self._on_toast = on_toast
+        self._on_result_changed = on_result_changed
         self._result: Optional[UpdateCheckResult] = initial_result
         self._busy_net = False
 
@@ -610,7 +612,15 @@ class UpdatesWinDialog(QDialog):
         import threading
 
         def _worker() -> None:
-            res = check_for_update()
+            try:
+                res = check_for_update()
+            except Exception as exc:
+                res = UpdateCheckResult(
+                    status="error",
+                    current_version="",
+                    latest_version="",
+                    error_message=str(exc),
+                )
             self._sig_checked.emit(res)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -640,9 +650,14 @@ class UpdatesWinDialog(QDialog):
             self._btn_install.setEnabled(False)
             self._btn_skip.setVisible(False)
 
+        if self._on_result_changed is not None:
+            self._on_result_changed(res)
+
     def _skip_version(self) -> None:
         if self._result and self._result.latest_version:
             save_win_prefs({"skipped_version": self._result.latest_version})
+            if self._on_result_changed is not None:
+                self._on_result_changed(None)
             self.accept()
 
     def _on_progress_val(self, pct: int) -> None:

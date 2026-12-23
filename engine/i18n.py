@@ -1684,6 +1684,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "— Sélectionnez une clé USB —",
         "en": "— Select a USB drive —",
     },
+    "catalog_present_unverified_badge": {
+        "fr": "Présent (non vérifié)",
+        "en": "Present (unverified)",
+    },
 }
 
 
