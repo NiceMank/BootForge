@@ -426,16 +426,25 @@ def build_device_identity(device: BlockDeviceInfo | Dict[str, Any]) -> Dict[str,
 def verify_device_identity(
     device: BlockDeviceInfo | Dict[str, Any],
     expected: Optional[Dict[str, Any]],
+    *,
+    require_identity: bool = True,
+    allow_empty_serial: bool = False,
 ) -> None:
-    """Verify the current device matches the identity captured at user confirmation."""
+    """Verify the current device strictly matches the identity captured at user confirmation."""
     if not expected:
+        if require_identity:
+            raise SafetyViolationError(
+                "BLOCAGE SÉCURITÉ : identité matérielle de confirmation absente pour cette opération destructive."
+            )
         return
     actual = build_device_identity(device)
+    if not str(expected.get("serial") or "").strip() and not allow_empty_serial:
+        raise SafetyViolationError(
+            "BLOCAGE SÉCURITÉ : numéro de série absent — impossible de confirmer l'identité matérielle sans validation explicite."
+        )
     for field in ("path", "size_bytes", "serial", "model", "vendor", "vid_pid"):
         exp_val = expected.get(field)
         act_val = actual.get(field)
-        if exp_val in (None, "", 0) and field in ("serial", "vendor", "vid_pid"):
-            continue
         if exp_val != act_val:
             raise SafetyViolationError(
                 f"BLOCAGE SÉCURITÉ : le périphérique cible a changé depuis la confirmation ({field}: {exp_val!r} != {act_val!r})."

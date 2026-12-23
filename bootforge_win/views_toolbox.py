@@ -388,23 +388,60 @@ class ToolboxWinView(QWidget):
         self._lbl_bench_result.setText("Mesure en cours...")
         self._on_start_job({"action": "usb_benchmark", "device": dev["path"]}, False)
 
+    def _confirm_and_start_toolbox(
+        self,
+        dev: Dict[str, Any],
+        job: Dict[str, Any],
+        title: str,
+        detail: str,
+    ) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
+        expected_id = build_device_identity(dev)
+        allow_empty_sn = not bool(expected_id.get("serial"))
+        job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = allow_empty_sn
+
+        def _launch() -> None:
+            cur_dev = self._get_device()
+            try:
+                if not cur_dev:
+                    raise RuntimeError("Périphérique cible introuvable.")
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+            except Exception as exc:
+                self._on_log("error", str(exc))
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        dlg = ConfirmDestroyDialog(
+            device=dev,
+            operation_title=title,
+            detail_msg=detail,
+            on_confirmed=_launch,
+            simple_mode=self._simple_mode,
+            parent=self,
+        )
+        dlg.exec()
+
     def _run_badblocks(self) -> None:
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
         destructive = self._chk_destructive_bb.isChecked() if not self._simple_mode else False
-        job = {"action": "usb_badblocks", "device": dev["path"], "destructive": destructive}
+        expected_id = build_device_identity(dev)
+        job = {
+            "action": "usb_badblocks",
+            "device": dev["path"],
+            "destructive": destructive,
+            "expected_device_identity": expected_id,
+            "allow_empty_serial": not bool(expected_id.get("serial")),
+        }
 
         if destructive:
-            dlg = ConfirmDestroyDialog(
-                device=dev,
-                operation_title=t("ui_118"),
-                detail_msg=t("ui_080"),
-                on_confirmed=lambda: self._on_start_job(job, False),
-                simple_mode=self._simple_mode,
-                parent=self,
-            )
-            dlg.exec()
+            self._confirm_and_start_toolbox(dev, job, t("ui_118"), t("ui_080"))
         else:
             self._on_start_job(job, False)
 
@@ -412,6 +449,9 @@ class ToolboxWinView(QWidget):
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
+        expected_id = build_device_identity(dev)
         fn, _ = QFileDialog.getSaveFileName(
             self,
             "Enregistrer la sauvegarde de la clé USB",
@@ -425,6 +465,8 @@ class ToolboxWinView(QWidget):
                     "device": dev["path"],
                     "output_path": fn,
                     "compress_gz": fn.lower().endswith(".gz"),
+                    "expected_device_identity": expected_id,
+                    "allow_empty_serial": not bool(expected_id.get("serial")),
                 },
                 False,
             )
@@ -446,15 +488,12 @@ class ToolboxWinView(QWidget):
             "device": dev["path"],
             "image_path": fn,
         }
-        dlg = ConfirmDestroyDialog(
-            device=dev,
-            operation_title=t("toolbox_clone_restore_opt"),
-            detail_msg=f"{t('toolbox_clone_desc')} ({os.path.basename(fn)})",
-            on_confirmed=lambda: self._on_start_job(job, False),
-            simple_mode=self._simple_mode,
-            parent=self,
+        self._confirm_and_start_toolbox(
+            dev,
+            job,
+            t("toolbox_clone_restore_opt"),
+            f"{t('toolbox_clone_desc')} ({os.path.basename(fn)})",
         )
-        dlg.exec()
 
     def _run_qemu(self) -> None:
         dev = self._get_device()
@@ -502,15 +541,7 @@ class ToolboxWinView(QWidget):
             "filesystem": fs,
             "volume_label": label,
         }
-        dlg = ConfirmDestroyDialog(
-            device=dev,
-            operation_title=op_title,
-            detail_msg=detail,
-            on_confirmed=lambda: self._on_start_job(job, False),
-            simple_mode=self._simple_mode,
-            parent=self,
-        )
-        dlg.exec()
+        self._confirm_and_start_toolbox(dev, job, op_title, detail)
 
     def sync_sensitivity(self) -> None:
         dev = self._get_device()

@@ -704,7 +704,9 @@ def execute_win_flash_direct(
         raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
 
     dev_info, disk_num = validate_windows_target(device_path)
-    verify_device_identity(dev_info, job.get("expected_device_identity"))
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
     validate_paths_not_on_device(dev_info, image_path, driver_dir)
     img_info = inspect_image(image_path)
 
@@ -722,6 +724,9 @@ def execute_win_flash_direct(
         emit("dry_run_plan", mode="flash_direct", device=dev_info.path, image=image_path, layout=layout)
         emit_progress(100, "done", "Simulation (dry-run) validée sans écriture.")
         return
+
+    dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     if write_mode == "dd":
         _validate_raw_image_fits_device_win(image_path, dev_info.size_bytes)
@@ -967,7 +972,9 @@ def execute_win_ventoy(
     action = str(job["action"])
     device_path = str(job["device"])
     dev_info, disk_num = validate_windows_target(device_path)
-    verify_device_identity(dev_info, job.get("expected_device_identity"))
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
 
     scheme = str(job.get("scheme") or "gpt").lower()
     secure_boot = bool(job.get("secure_boot", True))
@@ -1011,10 +1018,24 @@ def execute_win_ventoy(
             pre_seen[key] = str(sp)
 
     if action in ("ventoy_install", "ventoy_update"):
+        add_total = sum(Path(os.path.realpath(str(p))).stat().st_size for p in add_isos)
+        ventoy_efi_overhead = 32 * 1024 * 1024
+        reserved_bytes = max(0, reserve_mb) * 1024 * 1024
+        usable_est = max(0, dev_info.size_bytes - ventoy_efi_overhead - reserved_bytes)
+        if action == "ventoy_install" and add_total > usable_est:
+            import errno
+
+            raise OSError(
+                errno.ENOSPC,
+                f"Espace insuffisant sur la clé avant formatage Ventoy ({add_total / (1024**3):.2f} Go requis, ~{usable_est / (1024**3):.2f} Go exploitables).",
+                dev_info.path,
+            )
         emit_progress(4, "ventoy-fetch", "Vérification / téléchargement de Ventoy pour Windows...")
         ventoy_dir = find_cached_ventoy_windows_dir() or download_and_extract_ventoy_windows(
             progress_cb=lambda p, m: emit_progress(4 + p * 0.14, "ventoy-fetch", m)
         )
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         cli_args = build_ventoy_windows_cli_args(action, disk_num, scheme, secure_boot, reserve_mb)
         cmd = [str(ventoy_dir / "Ventoy2Disk.exe"), *cli_args]
         emit_log("cmd", f"$ {' '.join(cmd)}")
@@ -1115,8 +1136,18 @@ def execute_win_toolbox(
 ) -> None:
     action = str(job["action"])
     device_path = str(job["device"])
+    is_destructive = action in ("usb_wipe_reset", "usb_restore_img") or (
+        action == "usb_badblocks" and bool(job.get("destructive", False))
+    )
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
     dev_info, disk_num = validate_windows_target(device_path)
-    verify_device_identity(dev_info, job.get("expected_device_identity"))
+    verify_device_identity(
+        dev_info,
+        expected_id,
+        require_identity=(is_destructive and not dry_run),
+        allow_empty_serial=allow_empty_sn,
+    )
 
     if dry_run:
         emit("dry_run_plan", mode=action, device=dev_info.path)
@@ -1130,6 +1161,8 @@ def execute_win_toolbox(
         fs = str(job.get("filesystem") or "exfat").lower()
         scheme = str(job.get("scheme") or "gpt").lower()
         label = sanitize_volume_label(str(job.get("volume_label") or "USB_CLEAN"), fs)
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(20, "wipe", f"Réinitialisation de {dev_info.path} via diskpart...")
         cmds = build_diskpart_flash_script(disk_num, scheme, fs, label, dev_info.size_bytes, uefi_ntfs_boot=False)
         _run_diskpart(cmds, emit_log)

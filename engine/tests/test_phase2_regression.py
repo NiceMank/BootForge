@@ -529,7 +529,13 @@ class Phase2RegressionTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     win_backend.execute_win_toolbox(
-                        {"action": "usb_restore_img", "device": str(fake_disk), "image_path": str(gz_big)},
+                        {
+                            "action": "usb_restore_img",
+                            "device": str(fake_disk),
+                            "image_path": str(gz_big),
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        },
                         dry_run=False,
                         emit=lambda *a, **kw: None,
                         emit_progress=lambda *a, **kw: None,
@@ -547,7 +553,13 @@ class Phase2RegressionTests(unittest.TestCase):
                 mock.patch.object(win_backend.ctypes, "windll", fake_windll_w, create=True),
             ):
                 win_backend.execute_win_toolbox(
-                    {"action": "usb_badblocks", "device": str(fake_disk), "destructive": True},
+                    {
+                        "action": "usb_badblocks",
+                        "device": str(fake_disk),
+                        "destructive": True,
+                        "expected_device_identity": disk_utils.build_device_identity(bad_usb),
+                        "allow_empty_serial": not bool(bad_usb.serial),
+                    },
                     dry_run=False,
                     emit=lambda et, **kw: bb_events.append({"type": et, **kw}),
                     emit_progress=lambda *a, **kw: None,
@@ -600,6 +612,8 @@ class Phase2RegressionTests(unittest.TestCase):
                         "filesystem": "exfat",
                         "write_mode": "iso",
                         "win_tweaks": {"enabled": False},
+                        "expected_device_identity": disk_utils.build_device_identity(fake_usb),
+                        "allow_empty_serial": not bool(fake_usb.serial),
                     },
                     dry_run=False,
                 )
@@ -625,12 +639,25 @@ class Phase2RegressionTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError) as ctx_dd:
                     bootforge_engine.execute_flash_direct(
-                        {"action": "flash_direct", "device": "/dev/sdz", "image_path": str(oversized), "write_mode": "dd"}
+                        {
+                            "action": "flash_direct",
+                            "device": "/dev/sdz",
+                            "image_path": str(oversized),
+                            "write_mode": "dd",
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        }
                     )
                 self.assertIn("dépasse la capacité", str(ctx_dd.exception))
                 with self.assertRaises(RuntimeError) as ctx_res:
                     bootforge_engine.execute_toolbox_operation(
-                        {"action": "usb_restore_img", "device": "/dev/sdz", "image_path": str(oversized)}
+                        {
+                            "action": "usb_restore_img",
+                            "device": "/dev/sdz",
+                            "image_path": str(oversized),
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        }
                     )
                 self.assertIn("dépasse la capacité", str(ctx_res.exception))
             self.assertEqual(dd_cmds, [])
@@ -644,7 +671,14 @@ class Phase2RegressionTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     win_backend.execute_win_flash_direct(
-                        {"action": "flash_direct", "device": "\\\\.\\PhysicalDrive2", "image_path": str(oversized), "write_mode": "dd"},
+                        {
+                            "action": "flash_direct",
+                            "device": "\\\\.\\PhysicalDrive2",
+                            "image_path": str(oversized),
+                            "write_mode": "dd",
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        },
                         dry_run=False,
                         emit=lambda *a, **kw: None,
                         emit_progress=lambda *a, **kw: None,
@@ -654,7 +688,13 @@ class Phase2RegressionTests(unittest.TestCase):
                     )
                 with self.assertRaises(RuntimeError):
                     win_backend.execute_win_toolbox(
-                        {"action": "usb_restore_img", "device": "\\\\.\\PhysicalDrive2", "image_path": str(oversized)},
+                        {
+                            "action": "usb_restore_img",
+                            "device": "\\\\.\\PhysicalDrive2",
+                            "image_path": str(oversized),
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        },
                         dry_run=False,
                         emit=lambda *a, **kw: None,
                         emit_progress=lambda *a, **kw: None,

@@ -288,10 +288,12 @@ class ConfirmDestroyDialog(QDialog):
         i_lay.setSpacing(6)
 
         i_lay.addWidget(QLabel(t("dialog_confirm_action_lbl", action=operation_title)))
+        serial_txt = str(device.get("serial") or "").strip()
+        serial_part = f" · S/N {serial_txt}" if serial_txt else " · (S/N absent)"
         dev_desc = (
-            f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))})"
+            f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))}){serial_part}"
             if simple_mode
-            else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+            else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}{serial_part}"
         )
         i_lay.addWidget(QLabel(t("dialog_confirm_target_lbl", dev=dev_desc)))
         root.addWidget(info_card)

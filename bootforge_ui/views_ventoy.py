@@ -551,6 +551,7 @@ class MultiBootView(Gtk.Box):
         self._scan_gen += 1
         req_gen = self._scan_gen
         target_path = dev["path"]
+        target_id = build_device_identity(dev)
         self._last_read_device = target_path
         self._btn_read_usb.set_sensitive(False)
         self._on_log("info", f"Lecture de la partition Ventoy sur {target_path}...")
@@ -560,7 +561,7 @@ class MultiBootView(Gtk.Box):
 
         def _ok(state: Dict[str, Any]) -> None:
             cur = self._get_device()
-            if req_gen != self._scan_gen or not cur or cur.get("path") != target_path:
+            if req_gen != self._scan_gen or not cur or build_device_identity(cur) != target_id:
                 return
             self._btn_read_usb.set_sensitive(True)
             vjson = state.get("ventoy_json") or {}
@@ -601,7 +602,7 @@ class MultiBootView(Gtk.Box):
 
         def _err(msg: str) -> None:
             cur = self._get_device()
-            if req_gen != self._scan_gen or not cur or cur.get("path") != target_path:
+            if req_gen != self._scan_gen or not cur or build_device_identity(cur) != target_id:
                 return
             self._btn_read_usb.set_sensitive(True)
             if notify:
@@ -915,6 +916,7 @@ class MultiBootView(Gtk.Box):
             "action": self._action_mode,
             "device": dev["path"],
             "expected_device_identity": expected_id,
+            "allow_empty_serial": not bool(expected_id.get("serial")),
             "scheme": scheme,
             "secure_boot": True if self._simple_mode else self._sw_sb.get_active(),
             "reserve_mb": 0 if self._simple_mode else int(self._spin_reserve.get_value()),

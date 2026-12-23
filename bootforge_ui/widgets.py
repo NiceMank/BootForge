@@ -615,10 +615,12 @@ def present_confirm_destroy_dialog(
     content.append(banner_box)
 
     grp = Adw.PreferencesGroup()
+    serial_txt = str(device.get("serial") or "").strip()
+    serial_part = f" · S/N {serial_txt}" if serial_txt else " · (S/N absent)"
     dev_sub = (
-        f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))})"
+        f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))}){serial_part}"
         if simple_mode
-        else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+        else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}{serial_part}"
     )
     grp.add(Adw.ActionRow(use_markup=False, title=t("dialog_confirm_action_lbl", action="").replace(" : <b></b>", "").replace("<b>", "").replace("</b>", ""), subtitle=operation_label))
     grp.add(Adw.ActionRow(use_markup=False, title=t("app_device_label").rstrip(" :"), subtitle=dev_sub))

@@ -666,7 +666,9 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
 
     dev_info = validate_target_device(device_path)
-    verify_device_identity(dev_info, job.get("expected_device_identity"))
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
     validate_paths_not_on_device(dev_info, image_path, driver_dir)
     img_info = inspect_image(image_path)
 
@@ -685,6 +687,9 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         emit_progress(100, "done", "Simulation (dry-run) validée sans écriture.")
         return
 
+    # Late revalidation right before unmount/wipe (after ISO inspection)
+    dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
     unmount_device_partitions(device_path)
 
     # Mode DD Raw (hybride Linux / .img / .img.gz / .img.xz)
@@ -866,7 +871,9 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
     action = str(job["action"])  # ventoy_install | ventoy_update | ventoy_apply
     device_path = str(job["device"])
     dev_info = validate_target_device(device_path)
-    verify_device_identity(dev_info, job.get("expected_device_identity"))
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
     add_isos = job.get("add_isos") or []
     validate_paths_not_on_device(dev_info, *[str(p) for p in add_isos])
 
@@ -903,10 +910,28 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
             pre_seen[key] = str(sp)
 
     if action in ("ventoy_install", "ventoy_update"):
+        # Pre-format capacity check (R2-5): verify ISOs + persistence fit on target USB minus reserved Ventoy overhead
+        persist_needed = sum(int(p.get("size_mb") or 2048) * 1024 * 1024 for p in new_persistences)
+        add_total = sum(Path(os.path.realpath(str(p))).stat().st_size for p in add_isos)
+        ventoy_efi_overhead = 32 * 1024 * 1024
+        reserved_bytes = max(0, reserve_mb) * 1024 * 1024
+        usable_est = max(0, dev_info.size_bytes - ventoy_efi_overhead - reserved_bytes)
+        if action == "ventoy_install" and (add_total + persist_needed) > usable_est:
+            import errno
+
+            req_b = add_total + persist_needed
+            raise OSError(
+                errno.ENOSPC,
+                f"Espace insuffisant sur la clé avant formatage Ventoy ({req_b / (1024**3):.2f} Go requis, ~{usable_est / (1024**3):.2f} Go exploitables).",
+                device_path,
+            )
         emit_progress(4, "ventoy-fetch", "Vérification / téléchargement de Ventoy...")
         ventoy_dir = find_cached_ventoy_dir() or download_and_extract_ventoy(
             progress_cb=lambda p, m: emit_progress(4 + p * 0.12, "ventoy-fetch", m)
         )
+        # Late revalidation right before destructive Ventoy2Disk.sh (after potentially long download)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
         emit_progress(18, "ventoy-disk", f"Exécution de Ventoy2Disk ({action}) sur {device_path}...")
 
@@ -1053,8 +1078,18 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
     """Execute USB utilities: wipe_reset, badblocks, backup_img, benchmark."""
     action = str(job["action"])
     device_path = str(job["device"])
+    is_destructive = action in ("usb_wipe_reset", "usb_restore_img") or (
+        action == "usb_badblocks" and bool(job.get("destructive", False))
+    )
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
     dev_info = validate_target_device(device_path)
-    verify_device_identity(dev_info, job.get("expected_device_identity"))
+    verify_device_identity(
+        dev_info,
+        expected_id,
+        require_identity=(is_destructive and not dry_run),
+        allow_empty_serial=allow_empty_sn,
+    )
 
     if dry_run:
         emit("dry_run_plan", mode=action, device=device_path)
@@ -1065,6 +1100,8 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         fs = str(job.get("filesystem") or "exfat").lower()
         scheme = str(job.get("scheme") or "gpt").lower()
         label = sanitize_volume_label(str(job.get("volume_label") or "USB_DRIVE"), fs)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
         emit_progress(15, "wipe", f"Effacement des tables et signatures sur {device_path}...")
         run_cmd(["wipefs", "-a", device_path])

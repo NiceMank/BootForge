@@ -672,6 +672,7 @@ class DirectFlashWinView(QWidget):
         expected_id = build_device_identity(dev)
         job = self._build_job()
         job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = not bool(expected_id.get("serial"))
         if dry_run:
             self._on_start_job(job, True)
             return

@@ -412,21 +412,58 @@ class ToolboxView(Gtk.ScrolledWindow):
         self._on_log("info" if ok else "warn", msg)
         self._on_toast(msg)
 
+    def _confirm_and_start_toolbox(
+        self,
+        dev: Dict[str, Any],
+        job: Dict[str, Any],
+        title: str,
+        detail: str,
+    ) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
+        expected_id = build_device_identity(dev)
+        allow_empty_sn = not bool(expected_id.get("serial"))
+        job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = allow_empty_sn
+
+        def _launch() -> None:
+            cur_dev = self._get_device()
+            try:
+                if not cur_dev:
+                    raise RuntimeError("Périphérique cible introuvable.")
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+            except Exception as exc:
+                self._on_log("error", str(exc))
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        present_confirm_destroy_dialog(
+            self,
+            dev,
+            title,
+            detail,
+            _launch,
+            simple_mode=self._simple_mode,
+        )
+
     def _run_badblocks(self, *_args: Any) -> None:
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
         destructive = False if self._simple_mode else self._sw_destructive_bb.get_active()
-        job = {"action": "usb_badblocks", "device": dev["path"], "destructive": destructive}
+        expected_id = build_device_identity(dev)
+        job = {
+            "action": "usb_badblocks",
+            "device": dev["path"],
+            "destructive": destructive,
+            "expected_device_identity": expected_id,
+            "allow_empty_serial": not bool(expected_id.get("serial")),
+        }
         if destructive:
-            present_confirm_destroy_dialog(
-                self,
-                dev,
-                t("ui_119"),
-                t("ui_079"),
-                lambda: self._on_start_job(job, False),
-                simple_mode=self._simple_mode,
-            )
+            self._confirm_and_start_toolbox(dev, job, t("ui_119"), t("ui_079"))
         else:
             self._on_start_job(job, False)
 
@@ -434,6 +471,9 @@ class ToolboxView(Gtk.ScrolledWindow):
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
+        expected_id = build_device_identity(dev)
         dlg = Gtk.FileDialog(title="Enregistrer la sauvegarde USB")
         dlg.set_initial_name(f"backup-{dev['name']}.img.gz")
         win = self.get_root()
@@ -450,6 +490,8 @@ class ToolboxView(Gtk.ScrolledWindow):
                             "device": dev["path"],
                             "output_path": out_p,
                             "compress_gz": out_p.endswith(".gz"),
+                            "expected_device_identity": expected_id,
+                            "allow_empty_serial": not bool(expected_id.get("serial")),
                         },
                         False,
                     )
@@ -486,13 +528,11 @@ class ToolboxView(Gtk.ScrolledWindow):
                         "device": dev["path"],
                         "image_path": img_p,
                     }
-                    present_confirm_destroy_dialog(
-                        self,
+                    self._confirm_and_start_toolbox(
                         dev,
+                        job,
                         t("toolbox_clone_restore_opt"),
                         f"{t('toolbox_clone_desc')} ({os.path.basename(img_p)})",
-                        lambda: self._on_start_job(job, False),
-                        simple_mode=self._simple_mode,
                     )
             except Exception:
                 pass
@@ -525,11 +565,4 @@ class ToolboxView(Gtk.ScrolledWindow):
             "filesystem": fs,
             "volume_label": label,
         }
-        present_confirm_destroy_dialog(
-            self,
-            dev,
-            op_label,
-            detail,
-            lambda: self._on_start_job(job, False),
-            simple_mode=self._simple_mode,
-        )
+        self._confirm_and_start_toolbox(dev, job, op_label, detail)

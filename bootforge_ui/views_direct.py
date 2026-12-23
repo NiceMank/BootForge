@@ -464,6 +464,7 @@ class DirectFlashView(Gtk.Box):
             self._iso_gen += 1
             self._iso_path = new_path
             self._iso_info = None
+            self._analyze_btn.set_sensitive(True)
             self._badge_os.set_label(t("ui_056"))
             self._refresh_detected_summary()
         self._sync_action_sensitivity()
@@ -820,6 +821,7 @@ class DirectFlashView(Gtk.Box):
         expected_id = build_device_identity(dev)
         job = self._build_job()
         job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = not bool(expected_id.get("serial"))
         if dry_run:
             self._on_start_job(job, True)
             return
