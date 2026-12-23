@@ -421,9 +421,12 @@ class BootForgeWindow(Adw.ApplicationWindow):
 
         def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
             if resp == "quit":
-                self._proc.cancel()
-                self._allow_close_now = True
-                self.close()
+                stopped = self._proc.cancel_and_wait(grace_sec=1.5, kill_wait_sec=2.0, thread_timeout_sec=6.0)
+                if stopped:
+                    self._allow_close_now = True
+                    self.close()
+                else:
+                    self.show_toast(t("app_job_busy"))
 
         dlg.connect("response", _on_resp)
         dlg.present(self)
@@ -597,11 +600,22 @@ class BootForgeWindow(Adw.ApplicationWindow):
         run_async(check_for_update, _on_res, lambda _err: None)
         return False
 
+    def _sync_update_pill(self, res: Optional[UpdateCheckResult]) -> None:
+        self._latest_update_result = res
+        skipped = load_prefs().get("skipped_version", "")
+        if res and res.status == "available" and res.verified and res.latest_version != skipped:
+            self._btn_update_pill.set_label(t("update_badge_ready", ver=res.latest_version))
+            self._btn_update_pill.set_visible(True)
+        else:
+            self._btn_update_pill.set_visible(False)
+
     def _open_updates(self, *_args: Any) -> None:
         UpdatesDialog(
             is_busy_fn=self._proc.is_busy,
             on_toast=self.show_toast,
             initial_result=self._latest_update_result,
+            controller=self._proc,
+            on_result_changed=self._sync_update_pill,
         ).present(self)
 
     def refresh_devices(self, silent: bool = False) -> None:

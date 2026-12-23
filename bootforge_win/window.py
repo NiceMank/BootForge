@@ -784,7 +784,11 @@ class BootForgeMainWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            self._task_ctrl.cancel()
+            stopped = self._task_ctrl.cancel_and_wait(grace_sec=1.5, kill_wait_sec=2.0, timeout_ms=10000)
+            if not stopped:
+                self.show_toast(t("app_job_busy"), level="warn")
+                event.ignore()
+                return
             self._allow_close_now = True
         self._async_helper.wait_all(25000)
         super().closeEvent(event)

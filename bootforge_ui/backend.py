@@ -105,11 +105,13 @@ def read_ventoy_state_on_device(device_path: str) -> Dict[str, Any]:
 
 
 class ActiveProcessController:
-    """Thread-safe controller managing one active engine job, hash job, or ISO download."""
+    """Thread-safe controller managing one active engine job, hash job, download, or update install."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
+        self._worker_thread: Optional[threading.Thread] = None
+        self._cancel_channel: Optional[Any] = None
         self._busy = False
         self._cancel_flag = threading.Event()
 
@@ -117,17 +119,75 @@ class ActiveProcessController:
         with self._lock:
             return self._busy
 
+    def _safe_idle_call(self, fn: Callable[..., Any], *args: Any) -> None:
+        def _run() -> bool:
+            try:
+                fn(*args)
+            except Exception:
+                pass
+            return False
+
+        GLib.idle_add(_run)
+
+    def _start_worker(self, target: Callable[[], None]) -> None:
+        th = threading.Thread(target=target, daemon=True)
+        with self._lock:
+            self._worker_thread = th
+        th.start()
+
     def cancel(self) -> bool:
         self._cancel_flag.set()
         with self._lock:
             proc = self._proc
+            channel = self._cancel_channel
+        if channel is not None:
+            channel.signal_cancel()
         if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            from engine.proc_control import terminate_process_tree
+
+            threading.Thread(
+                target=terminate_process_tree,
+                args=(proc, 1.5, 2.0),
+                daemon=True,
+            ).start()
             return True
         return True
+
+    def cancel_and_wait(
+        self,
+        grace_sec: float = 1.5,
+        kill_wait_sec: float = 2.0,
+        thread_timeout_sec: float = 8.0,
+    ) -> bool:
+        """Request cancel, terminate active process group with kill escalation, and wait for worker exit."""
+        from engine.proc_control import terminate_process_tree
+
+        self._cancel_flag.set()
+        with self._lock:
+            proc = self._proc
+            channel = self._cancel_channel
+            th = self._worker_thread
+
+        if channel is not None:
+            channel.signal_cancel()
+
+        proc_dead = True
+        if proc is not None and proc.poll() is None:
+            proc_dead = terminate_process_tree(proc, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
+
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=max(0.1, thread_timeout_sec))
+
+        with self._lock:
+            if proc is not None and proc.poll() is None:
+                proc_dead = False
+            still_running = bool(th is not None and th.is_alive() and th is not threading.current_thread())
+            if proc_dead and not still_running:
+                self._proc = None
+                self._busy = False
+                self._worker_thread = None
+
+        return proc_dead and not still_running
 
     def run_engine_job(
         self,
@@ -136,35 +196,67 @@ class ActiveProcessController:
         on_telemetry: Callable[[Dict[str, Any]], None],
         on_done: Callable[[bool, int], None],
     ) -> bool:
+        from engine.proc_control import CancelChannel, popen_new_group_kwargs, terminate_process_tree
+
         with self._lock:
             if self._busy:
                 return False
             self._busy = True
             self._cancel_flag.clear()
+            cancel_channel = CancelChannel()
+            self._cancel_channel = cancel_channel
 
         def _worker() -> None:
             fd, job_file = tempfile.mkstemp(prefix="bootforge-job-", suffix=".json")
+            exit_code = 1
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(job, f, indent=2, ensure_ascii=False)
                 os.chmod(job_file, 0o600)
 
-                engine_args = [str(ENGINE_PATH), "run-job", "--job", job_file]
+                engine_args = [
+                    str(ENGINE_PATH),
+                    "run-job",
+                    "--job",
+                    job_file,
+                    "--cancel-file",
+                    cancel_channel.path,
+                ]
                 if dry_run:
                     cmd = [sys.executable, *engine_args, "--dry-run"]
                 elif str(ENGINE_PATH) == "/usr/share/bootforge/engine/bootforge_engine.py":
                     cmd = ["pkexec", *engine_args]
                 else:
                     cmd = ["pkexec", sys.executable, *engine_args]
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
+
+                # Re-check cancellation right before launching the subprocess (eliminates pre-Popen race)
                 with self._lock:
-                    self._proc = proc
+                    if self._cancel_flag.is_set():
+                        exit_code = 143
+                        cancel_channel.signal_cancel()
+                        proc = None
+                    else:
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            bufsize=1,
+                            **popen_new_group_kwargs(),
+                        )
+                        self._proc = proc
+
+                if proc is None:
+                    self._safe_idle_call(
+                        on_telemetry,
+                        {"type": "error", "code": "CANCELLED", "message": "Opération annulée avant le démarrage."},
+                    )
+                    return
+
+                # If cancel raced right after Popen assignment, terminate immediately
+                if self._cancel_flag.is_set():
+                    cancel_channel.signal_cancel()
+                    terminate_process_tree(proc, grace_sec=1.5, kill_wait_sec=2.0)
 
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
@@ -173,13 +265,13 @@ class ActiveProcessController:
                         continue
                     try:
                         ev = json.loads(line)
-                        GLib.idle_add(on_telemetry, ev)
+                        self._safe_idle_call(on_telemetry, ev)
                     except json.JSONDecodeError:
-                        GLib.idle_add(on_telemetry, {"type": "log", "level": "stdout", "message": line})
+                        self._safe_idle_call(on_telemetry, {"type": "log", "level": "stdout", "message": line})
 
                 exit_code = proc.wait()
                 if exit_code in (126, 127) and not dry_run:
-                    GLib.idle_add(
+                    self._safe_idle_call(
                         on_telemetry,
                         {
                             "type": "error",
@@ -187,21 +279,23 @@ class ActiveProcessController:
                             "message": "Authentification administrateur annulée ou refusée.",
                         },
                     )
-                GLib.idle_add(on_done, exit_code == 0, exit_code)
             except Exception as exc:
-                GLib.idle_add(on_telemetry, {"type": "error", "code": "RUNNER_ERROR", "message": str(exc)})
-                GLib.idle_add(on_done, False, 1)
+                exit_code = 1
+                self._safe_idle_call(on_telemetry, {"type": "error", "code": "RUNNER_ERROR", "message": str(exc)})
             finally:
                 with self._lock:
                     self._proc = None
+                    self._cancel_channel = None
                     self._busy = False
                 self._cancel_flag.clear()
+                cancel_channel.cleanup()
                 try:
                     os.unlink(job_file)
                 except OSError:
                     pass
+                self._safe_idle_call(on_done, exit_code == 0, exit_code)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(_worker)
         return True
 
     def run_hash_check(
@@ -211,29 +305,53 @@ class ActiveProcessController:
         on_telemetry: Callable[[Dict[str, Any]], None],
         on_done: Callable[[Optional[Dict[str, Any]], Optional[str]], None],
     ) -> bool:
+        from engine.proc_control import CancelChannel, popen_new_group_kwargs, terminate_process_tree
+
         with self._lock:
             if self._busy:
                 return False
             self._busy = True
             self._cancel_flag.clear()
+            cancel_channel = CancelChannel()
+            self._cancel_channel = cancel_channel
 
         def _worker() -> None:
+            hash_res: Optional[Dict[str, Any]] = None
+            err_msg: Optional[str] = None
             try:
-                args = [sys.executable, str(ENGINE_PATH), "hash-file", file_path]
+                args = [
+                    sys.executable,
+                    str(ENGINE_PATH),
+                    "hash-file",
+                    file_path,
+                    "--cancel-file",
+                    cancel_channel.path,
+                ]
                 if expected_hash.strip():
                     args.extend(["--expected", expected_hash.strip()])
-                proc = subprocess.Popen(
-                    args,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
-                with self._lock:
-                    self._proc = proc
 
-                hash_res: Optional[Dict[str, Any]] = None
-                err_msg: Optional[str] = None
+                with self._lock:
+                    if self._cancel_flag.is_set():
+                        err_msg = "Calcul annulé avant le démarrage."
+                        proc = None
+                    else:
+                        proc = subprocess.Popen(
+                            args,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            bufsize=1,
+                            **popen_new_group_kwargs(),
+                        )
+                        self._proc = proc
+
+                if proc is None:
+                    return
+
+                if self._cancel_flag.is_set():
+                    cancel_channel.signal_cancel()
+                    terminate_process_tree(proc, grace_sec=1.0, kill_wait_sec=2.0)
+
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
                     line = raw_line.strip()
@@ -241,27 +359,71 @@ class ActiveProcessController:
                         continue
                     try:
                         ev = json.loads(line)
-                        GLib.idle_add(on_telemetry, ev)
+                        self._safe_idle_call(on_telemetry, ev)
                         if ev.get("type") == "hash_result":
                             hash_res = ev.get("result")
                         elif ev.get("type") == "error":
                             err_msg = str(ev.get("message") or "Erreur hachage")
                     except json.JSONDecodeError:
-                        GLib.idle_add(on_telemetry, {"type": "log", "level": "stdout", "message": line})
+                        self._safe_idle_call(on_telemetry, {"type": "log", "level": "stdout", "message": line})
 
                 rc = proc.wait()
                 if rc != 0 and not err_msg:
                     err_msg = f"Calcul interrompu (code {rc})"
-                GLib.idle_add(on_done, hash_res, err_msg)
             except Exception as exc:
-                GLib.idle_add(on_done, None, str(exc))
+                err_msg = str(exc)
             finally:
                 with self._lock:
                     self._proc = None
+                    self._cancel_channel = None
                     self._busy = False
                 self._cancel_flag.clear()
+                cancel_channel.cleanup()
+                self._safe_idle_call(on_done, hash_res, err_msg)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(_worker)
+        return True
+
+    def run_update_install(
+        self,
+        res: Any,
+        progress_cb: Callable[[int, int, float], None],
+        on_done: Callable[[bool, Dict[str, Any], str], None],
+    ) -> bool:
+        """Download and install a verified BootForge update under the global busy/cancel guard."""
+        from engine.updater import apply_downloaded_update, download_verified_update
+
+        with self._lock:
+            if self._busy:
+                return False
+            self._busy = True
+            self._cancel_flag.clear()
+
+        def _worker() -> None:
+            ok = False
+            outcome: Dict[str, Any] = {}
+            err = ""
+            try:
+                if self._cancel_flag.is_set():
+                    raise InterruptedError("Mise à jour annulée.")
+                asset_path = download_verified_update(
+                    res,
+                    progress_cb=progress_cb,
+                    cancel_check=self._cancel_flag.is_set,
+                )
+                if self._cancel_flag.is_set():
+                    raise InterruptedError("Mise à jour annulée avant installation.")
+                outcome = apply_downloaded_update(asset_path, res)
+                ok = True
+            except Exception as exc:
+                err = str(exc)
+            finally:
+                with self._lock:
+                    self._busy = False
+                self._cancel_flag.clear()
+                self._safe_idle_call(on_done, ok, outcome, err)
+
+        self._start_worker(_worker)
         return True
 
     def run_catalog_download(
@@ -287,7 +449,7 @@ class ActiveProcessController:
 
                 def _on_progress(received: int, total: int, speed: float) -> None:
                     pct = (received / total * 100.0) if total > 0 else 0.0
-                    GLib.idle_add(
+                    self._safe_idle_call(
                         on_telemetry,
                         {
                             "type": "progress",
@@ -313,19 +475,20 @@ class ActiveProcessController:
                     progress_cb=_on_progress,
                 )
 
-                GLib.idle_add(
+                self._safe_idle_call(
                     on_telemetry,
                     {"type": "progress", "percent": 100.0, "stage": "done", "message": f"Téléchargement terminé : {dest_path}"},
                 )
-                GLib.idle_add(on_done, True, str(dest_path))
+                ok_dl, msg_dl = True, str(dest_path)
             except Exception as exc:
-                GLib.idle_add(on_done, False, str(exc))
+                ok_dl, msg_dl = False, str(exc)
             finally:
                 with self._lock:
                     self._busy = False
                 self._cancel_flag.clear()
+                self._safe_idle_call(on_done, ok_dl, msg_dl)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(_worker)
         return True
 
 

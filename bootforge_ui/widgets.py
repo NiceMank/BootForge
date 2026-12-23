@@ -668,8 +668,12 @@ class UpdatesDialog(Adw.Dialog):
         is_busy_fn: Callable[[], bool],
         on_toast: Callable[[str], None],
         initial_result: Optional[UpdateCheckResult] = None,
+        controller: Optional[Any] = None,
+        on_result_changed: Optional[Callable[[Optional[UpdateCheckResult]], None]] = None,
     ) -> None:
         super().__init__()
+        self._controller = controller
+        self._on_result_changed = on_result_changed
         self.set_title(t("update_title"))
         self.set_content_width(580)
         self.set_content_height(500)
@@ -814,6 +818,18 @@ class UpdatesDialog(Adw.Dialog):
         def _prog(received: int, total: int, _speed: float) -> None:
             frac = min(max(received / total, 0.0), 1.0) if total > 0 else 0.0
             GLib.idle_add(self._progress.set_fraction, frac)
+
+        if self._controller is not None:
+            started = self._controller.run_update_install(
+                res,
+                progress_cb=_prog,
+                on_done=self._on_install_done,
+            )
+            if not started:
+                self._busy_net = False
+                self._btn_check.set_sensitive(True)
+                self._row_ver.set_subtitle(t("update_status_busy"))
+            return
 
         def _worker() -> None:
             try:

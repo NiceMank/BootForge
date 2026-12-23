@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -42,6 +43,12 @@ from engine.disk_utils import (
 )
 from engine.iso_inspector import compute_hashes, inspect_image
 from engine.net_security import GITHUB_ALLOWED_HOSTS, download_https_atomic
+from engine.proc_control import (
+    get_global_registry,
+    is_cancel_file_triggered,
+    popen_new_group_kwargs,
+    terminate_process_tree,
+)
 from engine.unattend_builder import build_autounattend_xml
 from engine.ventoy_manager import (
     SAFE_SCRIPT_NAME_RE,
@@ -55,17 +62,51 @@ from engine.ventoy_manager import (
 
 
 _EVENT_LOG_FP = None
-_ACTIVE_SUBPROC: Optional[subprocess.Popen[str]] = None
+_PROC_REGISTRY = get_global_registry()
+_ACTIVE_CANCEL_FILE: Optional[str] = None
+_CANCEL_STOP_WATCH = threading.Event()
 
 
-def _forward_sigterm(_signum: int, _frame: Any) -> None:
-    proc = _ACTIVE_SUBPROC
-    if proc is not None and proc.poll() is None:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-    raise SystemExit(143)
+def _is_job_cancelled() -> bool:
+    if _PROC_REGISTRY.is_cancelled():
+        return True
+    if _ACTIVE_CANCEL_FILE and is_cancel_file_triggered(_ACTIVE_CANCEL_FILE):
+        _PROC_REGISTRY.request_cancel()
+        return True
+    return False
+
+
+def _check_cancelled() -> None:
+    if _is_job_cancelled():
+        raise InterruptedError("Opération annulée par l'utilisateur.")
+
+
+def _handle_stop_signal(signum: int, _frame: Any) -> None:
+    _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+    code = 130 if signum == getattr(signal, "SIGINT", 2) else 143
+    raise SystemExit(code)
+
+
+def _forward_sigterm(signum: int, frame: Any) -> None:
+    _handle_stop_signal(signum, frame)
+
+
+def _start_cancel_watcher(cancel_file: Optional[str]) -> Optional[threading.Thread]:
+    global _ACTIVE_CANCEL_FILE
+    _ACTIVE_CANCEL_FILE = cancel_file or None
+    _CANCEL_STOP_WATCH.clear()
+    if not cancel_file:
+        return None
+
+    def _watch() -> None:
+        while not _CANCEL_STOP_WATCH.wait(0.08):
+            if is_cancel_file_triggered(cancel_file):
+                _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+                return
+
+    th = threading.Thread(target=_watch, daemon=True)
+    th.start()
+    return th
 
 
 def set_event_log_path(log_path: Optional[str]) -> None:
@@ -107,9 +148,9 @@ def emit_log(level: str, message: str) -> None:
 
 def run_cmd(cmd: List[str], check: bool = True, stdin_data: Optional[str] = None) -> subprocess.CompletedProcess:
     emit_log("cmd", f"$ {' '.join(cmd)}")
-    proc = subprocess.run(
+    proc = _PROC_REGISTRY.run_managed(
         cmd,
-        input=stdin_data,
+        stdin_data=stdin_data,
         capture_output=True,
         text=True,
         check=False,
@@ -647,10 +688,10 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         cmd.append(device_path)
 
         stdin_answers = "y\n" if action == "ventoy_update" else "y\ny\n"
-        proc = subprocess.run(
+        proc = _PROC_REGISTRY.run_managed(
             cmd,
             cwd=str(ventoy_dir),
-            input=stdin_answers,
+            stdin_data=stdin_answers,
             capture_output=True,
             text=True,
             check=False,
@@ -804,20 +845,27 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         emit_progress(100, "done", "Clé USB réinitialisée à 100 % de sa capacité d'usine.")
 
     elif action == "usb_badblocks":
-        global _ACTIVE_SUBPROC
         destructive = bool(job.get("destructive", False))
         unmount_device_partitions(device_path)
+        _check_cancelled()
         emit_progress(5, "badblocks", f"Analyse de surface {'écriture/lecture' if destructive else 'lecture seule'} sur {device_path}...")
         cmd = ["badblocks", "-s", "-v", "-b", "4096"]
         if destructive:
             cmd.append("-w")
         cmd.append(device_path)
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        _ACTIVE_SUBPROC = proc
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            **popen_new_group_kwargs(),
+        )
+        _PROC_REGISTRY.register(proc)
         bad_count = 0
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
+                _check_cancelled()
                 clean = line.strip()
                 if clean:
                     emit_log("badblocks", clean)
@@ -829,8 +877,12 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
                         if m2:
                             bad_count = int(m2.group(1))
             rc = proc.wait()
+        except BaseException:
+            terminate_process_tree(proc, grace_sec=1.5, kill_wait_sec=2.0)
+            raise
         finally:
-            _ACTIVE_SUBPROC = None
+            _PROC_REGISTRY.unregister(proc)
+        _check_cancelled()
         if rc != 0:
             raise RuntimeError(f"badblocks a quitté avec le code {rc}")
         emit("badblocks_result", bad_blocks=bad_count)
@@ -993,11 +1045,14 @@ def execute_job_file(job_path: str, dry_run: bool = False) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    if hasattr(signal, "SIGTERM"):
-        try:
-            signal.signal(signal.SIGTERM, _forward_sigterm)
-        except (ValueError, OSError):
-            pass
+    _PROC_REGISTRY.reset()
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handle_stop_signal)
+            except (ValueError, OSError):
+                pass
     parser = argparse.ArgumentParser(description="BootForge System Engine")
     sub = parser.add_subparsers(dest="cmd")
 
@@ -1011,6 +1066,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_hash.add_argument("path")
     p_hash.add_argument("--expected", default="")
     p_hash.add_argument("--algos", default="sha256,sha1,md5")
+    p_hash.add_argument("--cancel-file", default="")
 
     p_vstate = sub.add_parser("ventoy-state", help="Read mounted Ventoy partition state")
     p_vstate.add_argument("mount_point")
@@ -1025,10 +1081,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_job.add_argument("--job", required=True)
     p_job.add_argument("--dry-run", action="store_true")
     p_job.add_argument("--event-log", default="")
+    p_job.add_argument("--cancel-file", default="")
 
     args = parser.parse_args(argv)
     if getattr(args, "event_log", ""):
         set_event_log_path(args.event_log)
+    cancel_file = getattr(args, "cancel_file", "") or None
+    _start_cancel_watcher(cancel_file)
     try:
         if args.cmd == "devices":
             print(json.dumps(list_block_devices(), ensure_ascii=False))
@@ -1042,6 +1101,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 args.path,
                 algorithms=algos,
                 expected_hash=args.expected or None,
+                cancel_check=_is_job_cancelled,
                 progress_cb=lambda done, tot, spd: emit_progress((done / max(tot, 1)) * 100, "hash", f"Hachage {done/(1024**2):.0f}/{tot/(1024**2):.0f} Mo", spd),
             )
             emit("hash_result", result=res)
@@ -1054,12 +1114,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             cfg = json.loads(args.config)
             print(json.dumps(build_ventoy_json(cfg), indent=2, ensure_ascii=False))
         elif args.cmd == "run-job":
+            _check_cancelled()
             execute_job_file(args.job, dry_run=args.dry_run)
             emit("engine_exit", exit_code=0)
         else:
             parser.print_help()
             return 1
         return 0
+    except InterruptedError as exc:
+        _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+        emit("error", code="CANCELLED", message=str(exc) or "Opération annulée.")
+        emit("engine_exit", exit_code=143)
+        return 143
     except SafetyViolationError as exc:
         emit("error", code="SAFETY_BLOCKED", message=str(exc))
         emit("engine_exit", exit_code=2)
@@ -1069,6 +1135,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         emit("engine_exit", exit_code=1)
         return 1
     finally:
+        _CANCEL_STOP_WATCH.set()
+        global _ACTIVE_CANCEL_FILE
+        _ACTIVE_CANCEL_FILE = None
         if _EVENT_LOG_FP is not None:
             try:
                 _EVENT_LOG_FP.close()

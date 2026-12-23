@@ -456,11 +456,13 @@ def build_diskpart_flash_script(
 
 
 def _run_diskpart(commands: List[str], emit_log: Callable[[str, str], None]) -> str:
+    from engine.proc_control import get_global_registry
+
     script = "\n".join(commands) + "\n"
     emit_log("cmd", f"diskpart << {'; '.join(commands[:5])} ...")
-    proc = subprocess.run(
+    proc = get_global_registry().run_managed(
         ["diskpart"],
-        input=script,
+        stdin_data=script,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -785,7 +787,9 @@ def execute_win_flash_direct(
             if not sevenzip:
                 raise
             extracted_tmp = tempfile.mkdtemp(prefix="bf_winiso_")
-            subprocess.run([sevenzip, "x", image_path, f"-o{extracted_tmp}", "-y"], check=True)
+            from engine.proc_control import get_global_registry
+
+            get_global_registry().run_managed([sevenzip, "x", image_path, f"-o{extracted_tmp}", "-y"], check=True)
             iso_root = Path(extracted_tmp)
 
         wim_candidates = (iso_root / "sources" / "install.wim", iso_root / "x64" / "sources" / "install.wim")
@@ -840,7 +844,9 @@ def execute_win_flash_direct(
 
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (DISM 3800 Mo)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run(
+            from engine.proc_control import get_global_registry
+
+            proc = get_global_registry().run_managed(
                 [
                     "dism",
                     "/Split-Image",
@@ -935,7 +941,9 @@ def execute_win_ventoy(
         emit_log("cmd", f"$ {' '.join(cmd)}")
         emit_progress(20, "ventoy-disk", f"Exécution de Ventoy2Disk.exe sur Disque {disk_num}...")
 
-        proc = subprocess.run(
+        from engine.proc_control import get_global_registry
+
+        proc = get_global_registry().run_managed(
             cmd,
             cwd=str(ventoy_dir),
             capture_output=True,

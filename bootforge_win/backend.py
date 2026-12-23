@@ -106,30 +106,89 @@ class WinTaskController(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._lock = threading.Lock()
         self._busy = False
         self._cancel_flag = threading.Event()
         self._active_proc: Optional[subprocess.Popen] = None
+        self._worker_thread: Optional[threading.Thread] = None
+        self._cancel_channel: Optional[Any] = None
 
     def is_busy(self) -> bool:
-        return self._busy
+        with self._lock:
+            return self._busy
+
+    def _start_worker(self, target: Callable[[], None]) -> None:
+        th = threading.Thread(target=target, daemon=True)
+        with self._lock:
+            self._worker_thread = th
+        th.start()
 
     def cancel(self) -> None:
+        from engine.proc_control import get_global_registry, terminate_process_tree
+
         self._cancel_flag.set()
-        if self._active_proc and self._active_proc.poll() is None:
-            try:
-                self._active_proc.terminate()
-            except OSError:
-                pass
+        get_global_registry().request_cancel()
+        with self._lock:
+            proc = self._active_proc
+            channel = self._cancel_channel
+        if channel is not None:
+            channel.signal_cancel()
+        if proc is not None and proc.poll() is None:
+            threading.Thread(
+                target=terminate_process_tree,
+                args=(proc, 1.5, 2.0),
+                daemon=True,
+            ).start()
+
+    def wait_all(self, timeout_ms: int = 10000) -> bool:
+        """Wait for the active job worker thread (if any) to terminate."""
+        with self._lock:
+            th = self._worker_thread
+        if th is None or not th.is_alive() or th is threading.current_thread():
+            return True
+        th.join(timeout=max(0.1, timeout_ms / 1000.0))
+        return not th.is_alive()
+
+    def cancel_and_wait(
+        self,
+        grace_sec: float = 1.5,
+        kill_wait_sec: float = 2.0,
+        timeout_ms: int = 10000,
+    ) -> bool:
+        """Cancel active job/process (including admin/UAC), escalate to kill, and wait for thread exit."""
+        from engine.proc_control import get_global_registry, terminate_process_tree
+
+        self._cancel_flag.set()
+        get_global_registry().request_cancel()
+        with self._lock:
+            proc = self._active_proc
+            channel = self._cancel_channel
+        if channel is not None:
+            channel.signal_cancel()
+        proc_dead = True
+        if proc is not None and proc.poll() is None:
+            proc_dead = terminate_process_tree(proc, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
+        if not get_global_registry().terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec):
+            proc_dead = False
+        thread_done = self.wait_all(timeout_ms=timeout_ms)
+        return proc_dead and thread_done
 
     def _set_busy(self, busy: bool) -> None:
-        self._busy = busy
+        with self._lock:
+            self._busy = busy
         self.busy_changed.emit(busy)
 
     def run_engine_job(self, job: Dict[str, Any], dry_run: bool) -> bool:
-        if self._busy:
-            return False
-        self._cancel_flag.clear()
-        self._set_busy(True)
+        from engine.proc_control import CancelChannel, get_global_registry, popen_new_group_kwargs, terminate_process_tree
+
+        with self._lock:
+            if self._busy:
+                return False
+            self._busy = True
+            self._cancel_flag.clear()
+            cancel_channel = CancelChannel()
+            self._cancel_channel = cancel_channel
+        self.busy_changed.emit(True)
 
         def _worker() -> None:
             fd, job_file = tempfile.mkstemp(prefix="bootforge-job-", suffix=".json")
@@ -141,17 +200,52 @@ class WinTaskController(QObject):
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(job, f, indent=2, ensure_ascii=False)
 
+                if self._cancel_flag.is_set():
+                    exit_code = 143
+                    msg = "Opération annulée avant le démarrage."
+                    return
+
+                get_global_registry().reset()
                 if dry_run or sys.platform != "win32":
-                    from engine.bootforge_engine import execute_job_file, main as engine_main
+                    from engine.bootforge_engine import main as engine_main
 
                     if dry_run:
-                        rc = engine_main(["run-job", "--job", job_file, "--dry-run", "--event-log", event_file])
+                        if self._cancel_flag.is_set():
+                            exit_code = 143
+                            msg = "Opération annulée avant le démarrage."
+                            return
+                        rc = engine_main(
+                            ["run-job", "--job", job_file, "--dry-run", "--event-log", event_file, "--cancel-file", cancel_channel.path]
+                        )
                         self._tail_events_once(event_file)
                         exit_code = rc
                     else:
-                        cmd = [sys.executable, str(Path(__file__).resolve().parent.parent / "engine" / "bootforge_engine.py"), "run-job", "--job", job_file]
-                        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-                        self._active_proc = proc
+                        cmd = [
+                            sys.executable,
+                            str(Path(__file__).resolve().parent.parent / "engine" / "bootforge_engine.py"),
+                            "run-job",
+                            "--job",
+                            job_file,
+                            "--cancel-file",
+                            cancel_channel.path,
+                        ]
+                        with self._lock:
+                            if self._cancel_flag.is_set():
+                                exit_code = 143
+                                msg = "Opération annulée avant le démarrage."
+                                return
+                            proc = subprocess.Popen(
+                                cmd,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                text=True,
+                                bufsize=1,
+                                **popen_new_group_kwargs(),
+                            )
+                            self._active_proc = proc
+                        if self._cancel_flag.is_set():
+                            cancel_channel.signal_cancel()
+                            terminate_process_tree(proc, grace_sec=1.5, kill_wait_sec=2.0)
                         assert proc.stdout is not None
                         for raw in proc.stdout:
                             self._emit_raw_line(raw)
@@ -159,21 +253,31 @@ class WinTaskController(QObject):
                 else:
                     from engine.win_backend import is_windows_admin
 
+                    if self._cancel_flag.is_set():
+                        exit_code = 143
+                        msg = "Opération annulée avant le démarrage."
+                        return
+
                     if is_windows_admin():
                         from engine.bootforge_engine import main as engine_main
 
-                        rc = engine_main(["run-job", "--job", job_file, "--event-log", event_file])
+                        rc = engine_main(
+                            ["run-job", "--job", job_file, "--event-log", event_file, "--cancel-file", cancel_channel.path]
+                        )
                         self._tail_events_once(event_file)
                         exit_code = rc
                     else:
-                        exit_code, msg = self._run_windows_uac_elevated(job_file, event_file)
+                        exit_code, msg = self._run_windows_uac_elevated(job_file, event_file, cancel_channel)
             except Exception as exc:
                 self.telemetry.emit({"type": "error", "code": "RUNNER_ERROR", "message": str(exc)})
                 exit_code = 1
                 msg = str(exc)
             finally:
-                self._active_proc = None
+                with self._lock:
+                    self._active_proc = None
+                    self._cancel_channel = None
                 self._set_busy(False)
+                cancel_channel.cleanup()
                 for p in (job_file, event_file):
                     try:
                         os.unlink(p)
@@ -181,7 +285,7 @@ class WinTaskController(QObject):
                         pass
                 self.job_done.emit(exit_code == 0, exit_code, msg)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(_worker)
         return True
 
     def _emit_raw_line(self, raw: str) -> None:
@@ -201,15 +305,21 @@ class WinTaskController(QObject):
         except OSError:
             pass
 
-    def _run_windows_uac_elevated(self, job_file: str, event_file: str) -> tuple[int, str]:
+    def _run_windows_uac_elevated(
+        self,
+        job_file: str,
+        event_file: str,
+        cancel_channel: Optional[Any] = None,
+    ) -> tuple[int, str]:
         """Launch hidden UAC-elevated worker and stream JSONL telemetry events live."""
+        cancel_arg = f' --cancel-file "{cancel_channel.path}"' if cancel_channel is not None else ""
         if getattr(sys, "frozen", False):
             exe = sys.executable
-            params = f'--engine-job "{job_file}" --event-log "{event_file}"'
+            params = f'--engine-job "{job_file}" --event-log "{event_file}"{cancel_arg}'
         else:
             launcher = str(Path(__file__).resolve().parent.parent / "bootforge")
             exe = sys.executable
-            params = f'"{launcher}" --engine-job "{job_file}" --event-log "{event_file}"'
+            params = f'"{launcher}" --engine-job "{job_file}" --event-log "{event_file}"{cancel_arg}'
 
         class SHELLEXECUTEINFO(ctypes.Structure):
             _fields_ = [
@@ -230,6 +340,9 @@ class WinTaskController(QObject):
                 ("hProcess", ctypes.c_void_p),
             ]
 
+        if self._cancel_flag.is_set():
+            return 143, "Opération annulée avant élévation UAC."
+
         SEE_MASK_NOCLOSEPROCESS = 0x00000040
         WAIT_OBJECT_0 = 0
         sei = SHELLEXECUTEINFO()
@@ -246,15 +359,23 @@ class WinTaskController(QObject):
                 return 126, "Authentification administrateur Windows annulée."
             return 1, f"Impossible de lancer le worker élevé (Win32={err})."
 
+        import time as _time
+
         h_proc = sei.hProcess
         kernel32 = ctypes.windll.kernel32
         pos = 0
         exit_code_c = ctypes.c_ulong(1)
+        cancel_sent_at: Optional[float] = None
 
         try:
             while True:
                 if self._cancel_flag.is_set() and h_proc:
-                    kernel32.TerminateProcess(h_proc, 1)
+                    if cancel_sent_at is None:
+                        if cancel_channel is not None:
+                            cancel_channel.signal_cancel()
+                        cancel_sent_at = _time.monotonic()
+                    elif (_time.monotonic() - cancel_sent_at) >= 2.5:
+                        kernel32.TerminateProcess(h_proc, 143)
                 if os.path.exists(event_file):
                     with open(event_file, "r", encoding="utf-8", errors="replace") as f:
                         f.seek(pos)
@@ -311,7 +432,7 @@ class WinTaskController(QObject):
                 self._set_busy(False)
                 self.hash_done.emit(res, err)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(_worker)
         return True
 
     def run_catalog_download(self, item: Dict[str, str], dest_dir: str) -> bool:
@@ -369,5 +490,5 @@ class WinTaskController(QObject):
                 self._set_busy(False)
                 self.download_done.emit(ok, msg)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._start_worker(_worker)
         return True
