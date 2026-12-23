@@ -134,6 +134,7 @@ class WinTaskController(QObject):
         super().__init__(parent)
         self._lock = threading.Lock()
         self._busy = False
+        self._untracked_elevated_active = False
         self._is_engine_job = False
         self._cancel_flag = threading.Event()
         self._active_proc: Optional[subprocess.Popen] = None
@@ -144,7 +145,7 @@ class WinTaskController(QObject):
 
     def is_busy(self) -> bool:
         with self._lock:
-            return self._busy
+            return self._busy or self._untracked_elevated_active
 
     def _start_worker(self, target: Callable[[], None]) -> None:
         th = threading.Thread(target=target, daemon=True)
@@ -153,21 +154,17 @@ class WinTaskController(QObject):
         th.start()
 
     def cancel(self) -> None:
-        from engine.proc_control import get_global_registry, terminate_job, terminate_process_tree
+        from engine.proc_control import get_global_registry, terminate_process_tree
 
         self._cancel_flag.set()
         with self._lock:
             proc = self._active_proc
             channel = self._cancel_channel
             is_engine = self._is_engine_job
-            uac_job = self._uac_job_handle
         if is_engine:
             get_global_registry().request_cancel()
         if channel is not None:
             channel.signal_cancel()
-        if uac_job:
-            # Give cooperative cancel a brief window on the worker loop; job termination escalates in cancel_and_wait / loop
-            pass
         if proc is not None and proc.poll() is None:
             threading.Thread(
                 target=terminate_process_tree,
@@ -219,6 +216,9 @@ class WinTaskController(QObject):
             except Exception:
                 pass
             thread_done = self.wait_all(timeout_ms=max(1000, int(kill_wait_sec * 1000)))
+        with self._lock:
+            if self._untracked_elevated_active:
+                proc_dead = False
         return proc_dead and thread_done
 
     def _set_busy(self, busy: bool) -> None:
@@ -230,7 +230,7 @@ class WinTaskController(QObject):
         from engine.proc_control import CancelChannel, get_global_registry, popen_new_group_kwargs, terminate_process_tree
 
         with self._lock:
-            if self._busy:
+            if self._busy or self._untracked_elevated_active:
                 return False
             self._busy = True
             self._is_engine_job = True
@@ -331,20 +331,23 @@ class WinTaskController(QObject):
                 msg = str(exc)
             finally:
                 with self._lock:
+                    keep_locked = self._untracked_elevated_active
                     self._active_proc = None
                     self._uac_handle = None
                     self._uac_job_handle = None
-                    self._cancel_channel = None
-                    self._is_engine_job = False
-                self._set_busy(False)
-                cancel_channel.cleanup()
-                for p in (job_file, event_file):
-                    if p:
-                        try:
-                            os.unlink(p)
-                        except OSError:
-                            pass
-                self.job_done.emit(exit_code == 0, exit_code, msg)
+                    if not keep_locked:
+                        self._cancel_channel = None
+                        self._is_engine_job = False
+                if not keep_locked:
+                    self._set_busy(False)
+                    cancel_channel.cleanup()
+                    for p in (job_file, event_file):
+                        if p:
+                            try:
+                                os.unlink(p)
+                            except OSError:
+                                pass
+                self.job_done.emit(exit_code == 0 and not keep_locked, exit_code, msg)
 
         self._start_worker(_worker)
         return True
@@ -374,8 +377,11 @@ class WinTaskController(QObject):
     ) -> tuple[int, str]:
         """Launch hidden UAC-elevated worker and stream JSONL telemetry events live.
 
-        Best-effort Job Object attachment ensures child termination when permitted by Windows policy.
-        Note: if ShellExecuteExW returns a null hProcess, we explicitly report an error instead of success.
+        - Does NOT hold _lock during ShellExecuteExW so cancel() never blocks on the UAC prompt.
+        - If ShellExecuteExW returns null hProcess, keeps _untracked_elevated_active=True so no
+          concurrent destructive job can launch while the untracked elevated worker may write.
+        - Distinguishes WAIT_FAILED and bounds post-TerminateProcess waits (including ACCESS_DENIED
+          across UAC integrity levels).
         """
         from engine.proc_control import assign_process_to_job, close_win_handle, create_kill_on_close_job, terminate_job
 
@@ -407,35 +413,49 @@ class WinTaskController(QObject):
                 ("hProcess", ctypes.c_void_p),
             ]
 
+        if self._cancel_flag.is_set():
+            if cancel_channel is not None:
+                cancel_channel.signal_cancel()
+            return 143, "Opération annulée avant élévation UAC."
+
+        SEE_MASK_NOCLOSEPROCESS = 0x00000040
+        WAIT_OBJECT_0 = 0
+        WAIT_FAILED = 0xFFFFFFFF
+        sei = SHELLEXECUTEINFO()
+        sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFO)
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS
+        sei.lpVerb = "runas"
+        sei.lpFile = exe
+        sei.lpParameters = params
+        sei.nShow = 0  # SW_HIDE
+
+        # IMPORTANT: ShellExecuteExW blocks during UAC prompt; NEVER hold self._lock here!
+        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+            err = ctypes.GetLastError()
+            if err == 1223:
+                return 126, "Authentification administrateur Windows annulée."
+            return 1, f"Impossible de lancer le worker élevé (Win32={err})."
+
+        h_proc = sei.hProcess
+        if not h_proc:
+            if self._cancel_flag.is_set() and cancel_channel is not None:
+                cancel_channel.signal_cancel()
+            with self._lock:
+                self._untracked_elevated_active = True
+            err_txt = "Handle de processus élevé absent : suivi impossible, interface verrouillée par sécurité."
+            self.telemetry.emit({"type": "error", "code": "UNTRACKED_ELEVATED", "message": err_txt})
+            return 1, err_txt
+
+        job_h = create_kill_on_close_job()
+        if job_h:
+            if not assign_process_to_job(job_h, int(h_proc)):
+                close_win_handle(job_h)
+                job_h = None
+
         with self._lock:
-            if self._cancel_flag.is_set():
-                return 143, "Opération annulée avant élévation UAC."
-
-            SEE_MASK_NOCLOSEPROCESS = 0x00000040
-            WAIT_OBJECT_0 = 0
-            sei = SHELLEXECUTEINFO()
-            sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFO)
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS
-            sei.lpVerb = "runas"
-            sei.lpFile = exe
-            sei.lpParameters = params
-            sei.nShow = 0  # SW_HIDE
-
-            if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
-                err = ctypes.GetLastError()
-                if err == 1223:
-                    return 126, "Authentification administrateur Windows annulée."
-                return 1, f"Impossible de lancer le worker élevé (Win32={err})."
-
-            h_proc = sei.hProcess
-            if not h_proc:
-                return 1, "Handle de processus élevé absent : suivi et annulation non garantis."
-
-            job_h = create_kill_on_close_job()
-            if job_h:
-                assign_process_to_job(job_h, int(h_proc))
             self._uac_handle = int(h_proc)
             self._uac_job_handle = job_h
+            cancelled_during_prompt = self._cancel_flag.is_set()
 
         import time as _time
 
@@ -444,6 +464,26 @@ class WinTaskController(QObject):
         exit_code_c = ctypes.c_ulong(1)
         cancel_sent_at: Optional[float] = None
         forced_terminate = False
+        forced_at: Optional[float] = None
+        term_refused_err: Optional[int] = None
+
+        def _force_kill_uac() -> None:
+            nonlocal forced_terminate, forced_at, term_refused_err
+            if forced_terminate:
+                return
+            forced_terminate = True
+            forced_at = _time.monotonic()
+            job_ok = terminate_job(job_h, 143) if job_h else False
+            term_ok = bool(kernel32.TerminateProcess(h_proc, 143))
+            if not term_ok and not job_ok:
+                term_refused_err = ctypes.GetLastError()
+
+        if cancelled_during_prompt:
+            if cancel_channel is not None:
+                cancel_channel.signal_cancel()
+            cancel_sent_at = _time.monotonic()
+            # Cancelled while UAC prompt was open: terminate elevated worker immediately before it writes
+            _force_kill_uac()
 
         try:
             while True:
@@ -453,10 +493,8 @@ class WinTaskController(QObject):
                             cancel_channel.signal_cancel()
                         cancel_sent_at = _time.monotonic()
                     elif (_time.monotonic() - cancel_sent_at) >= 2.5 and not forced_terminate:
-                        forced_terminate = True
-                        if job_h:
-                            terminate_job(job_h, 143)
-                        kernel32.TerminateProcess(h_proc, 143)
+                        _force_kill_uac()
+
                 if os.path.exists(event_file):
                     with open(event_file, "r", encoding="utf-8", errors="replace") as f:
                         f.seek(pos)
@@ -474,6 +512,32 @@ class WinTaskController(QObject):
                                 self._emit_raw_line(line)
                     kernel32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code_c))
                     break
+
+                if wait_rc == WAIT_FAILED or wait_rc < 0:
+                    err = ctypes.GetLastError()
+                    with self._lock:
+                        self._untracked_elevated_active = True
+                    diag = f"Suivi du processus élevé échoué (WAIT_FAILED, Win32={err}) — interface verrouillée par sécurité."
+                    self.telemetry.emit({"type": "error", "code": "UAC_WAIT_FAILED", "message": diag})
+                    return 1, diag
+
+                if forced_terminate and forced_at is not None:
+                    post_limit = 1.0 if term_refused_err is not None else 3.0
+                    if (_time.monotonic() - forced_at) >= post_limit:
+                        with self._lock:
+                            self._untracked_elevated_active = True
+                        if term_refused_err is not None:
+                            diag = (
+                                f"Arrêt forcé TerminateProcess refusé par Windows/UAC (Win32={term_refused_err}) ; "
+                                "annulation coopérative signalée, interface verrouillée par sécurité."
+                            )
+                        else:
+                            diag = (
+                                "Le worker élevé ne s'est pas arrêté dans le délai imparti après TerminateProcess ; "
+                                "interface verrouillée par sécurité."
+                            )
+                        self.telemetry.emit({"type": "error", "code": "UAC_TERMINATE_REFUSED", "message": diag})
+                        return 143, diag
         finally:
             with self._lock:
                 self._uac_handle = None

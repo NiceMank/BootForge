@@ -694,19 +694,23 @@ class BootForgeMainWindow(QMainWindow):
             self.append_log("info", f"Débit de lecture mesuré : {mbps:.2f} Mo/s")
 
     def _handle_job_done(self, ok: bool, exit_code: int, err_msg: str) -> None:
-        self._btn_cancel.setVisible(False)
+        still_locked = self._task_ctrl.is_busy()
+        self._btn_cancel.setVisible(still_locked)
         self._lbl_speed.setVisible(False)
-        if ok:
+        if ok and not still_locked:
             self._progress_bar.setValue(100)
             self._lbl_pct.setText("100 %")
             self._lbl_status_badge.setText(t("status_badge_done"))
             self.show_toast(t("ui_093"), level="success")
         else:
             self._lbl_status_badge.setText(t("status_badge_error"))
+            if err_msg:
+                self._lbl_status_msg.setText(err_msg)
             self.show_toast(f"Échec de l'opération : {err_msg or f'Code {exit_code}'}", level="error")
-        if self._deferred_hotplug_refresh:
-            self._deferred_hotplug_refresh = False
-        self.refresh_devices(silent=True)
+        if not still_locked:
+            if self._deferred_hotplug_refresh:
+                self._deferred_hotplug_refresh = False
+            self.refresh_devices(silent=True)
 
     def _fire_hotplug_refresh(self) -> None:
         if self._task_ctrl.is_busy():
