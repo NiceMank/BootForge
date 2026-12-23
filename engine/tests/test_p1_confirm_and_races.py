@@ -100,6 +100,10 @@ class P1ConfirmAndRaceTests(unittest.TestCase):
         )
         self.assertIn("ventoy_confirm_remove_title", src, "Windows Ventoy view must confirm removed ISOs before applying")
 
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("gi") is not None,
+        "GTK4/gi non disponible dans cet environnement",
+    )
     def test_gtk_controller_releases_busy_even_when_on_done_raises(self) -> None:
         from bootforge_ui import backend as gtk_backend
 

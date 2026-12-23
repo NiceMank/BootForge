@@ -155,6 +155,10 @@ class P2CopyTreeSafetyTests(unittest.TestCase):
 class P2WinHashCancelTests(unittest.TestCase):
     """P2-2: Windows compute_hashes wires cancel_check and stops mid-hash."""
 
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("PyQt6") is not None,
+        "PyQt6 non disponible dans cet environnement",
+    )
     def test_win_hash_check_cancels_mid_stream(self) -> None:
         from PyQt6.QtCore import Qt, QCoreApplication
         from bootforge_win import backend as win_backend

@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 class P2AsyncHelperThreadTests(unittest.TestCase):
     """P2-6: AsyncHelper callbacks must execute strictly on the GUI (helper) thread."""
 
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("PyQt6") is not None,
+        "PyQt6 non disponible dans cet environnement",
+    )
     def test_async_helper_callbacks_run_on_gui_thread_and_use_queued_context(self) -> None:
         from PyQt6.QtCore import QCoreApplication, QEventLoop, QTimer
         from bootforge_win.backend import AsyncHelper

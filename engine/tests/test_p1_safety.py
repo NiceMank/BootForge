@@ -23,9 +23,36 @@ from engine.proc_control import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _check_gtk() -> bool:
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, GLib, Gtk  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def _check_pyqt6() -> bool:
+    try:
+        from PyQt6 import QtCore  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+_HAS_GTK = _check_gtk()
+_HAS_PYQT6 = _check_pyqt6()
+
+
 class P1CancelAndCloseTests(unittest.TestCase):
     """P1-1: Cancel/close guarantees on GTK and Windows controllers."""
 
+    @unittest.skipUnless(_HAS_GTK, "GTK4/gi non disponible dans cet environnement")
     def test_gtk_cancel_before_proc_assigned_prevents_launch(self) -> None:
         from bootforge_ui import backend as gtk_backend
 
@@ -65,6 +92,7 @@ class P1CancelAndCloseTests(unittest.TestCase):
         self.assertFalse(popen_called.is_set(), "Popen must NOT be launched after cancel arrived!")
         self.assertEqual(done_args[0][0], False)
 
+    @unittest.skipUnless(_HAS_GTK, "GTK4/gi non disponible dans cet environnement")
     def test_gtk_cancel_kills_process_ignoring_sigterm(self) -> None:
         from bootforge_ui import backend as gtk_backend
 
@@ -94,6 +122,7 @@ class P1CancelAndCloseTests(unittest.TestCase):
                 proc.kill()
                 proc.wait(timeout=2)
 
+    @unittest.skipUnless(_HAS_GTK, "GTK4/gi non disponible dans cet environnement")
     def test_gtk_update_install_uses_global_controller(self) -> None:
         from bootforge_ui import backend as gtk_backend
 
@@ -103,6 +132,7 @@ class P1CancelAndCloseTests(unittest.TestCase):
             "GTK ActiveProcessController must manage update installs so close guard covers them",
         )
 
+    @unittest.skipUnless(_HAS_PYQT6, "PyQt6 non disponible dans cet environnement")
     def test_win_controller_wait_all_covers_job_thread_and_admin_cancel(self) -> None:
         from bootforge_win import backend as win_backend
 
@@ -144,6 +174,7 @@ class P1CancelAndCloseTests(unittest.TestCase):
 
         get_global_registry().reset()
 
+    @unittest.skipUnless(_HAS_PYQT6, "PyQt6 non disponible dans cet environnement")
     def test_win_uac_cancel_signals_cancel_file_before_terminate(self) -> None:
         from bootforge_win import backend as win_backend
 
