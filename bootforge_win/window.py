@@ -80,7 +80,13 @@ class BootForgeMainWindow(QMainWindow):
         self._log_count = 0
         self._syncing_dropdown = False
         self._latest_update_result: Optional[UpdateCheckResult] = None
+        self._refresh_gen = 0
+        self._deferred_hotplug_refresh = False
         self._allow_close_now = False
+
+        self._hotplug_timer = QTimer(self)
+        self._hotplug_timer.setSingleShot(True)
+        self._hotplug_timer.timeout.connect(self._fire_hotplug_refresh)
 
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
@@ -527,12 +533,23 @@ class BootForgeMainWindow(QMainWindow):
     def _toggle_console(self, checked: bool) -> None:
         self._console_wrap.setVisible(checked)
 
-    def refresh_devices(self) -> None:
+    def refresh_devices(self, silent: bool = False) -> None:
+        self._refresh_gen += 1
+        req_gen = self._refresh_gen
+        prev_paths = {d["path"] for d in self._devices}
+
         def _ok(devs: List[Dict[str, Any]]) -> None:
+            if req_gen != self._refresh_gen:
+                return
+            new_paths = {d["path"] for d in devs}
             self._devices = devs
             self._rebuild_device_dropdown()
+            if silent and prev_paths != new_paths:
+                self.show_toast(t("app_hotplug_changed"), level="info")
 
         def _err(msg: str) -> None:
+            if req_gen != self._refresh_gen:
+                return
             self.append_log("error", f"Erreur inventaire disques : {msg}")
 
         self._async_helper.run_fn(list_block_devices, _ok, _err)
@@ -542,6 +559,8 @@ class BootForgeMainWindow(QMainWindow):
         self._rebuild_device_dropdown()
 
     def _rebuild_device_dropdown(self) -> None:
+        had_selection = self._selected_device_path
+        removed_notice = False
         self._syncing_dropdown = True
         try:
             self._cmb_device.clear()
@@ -557,33 +576,52 @@ class BootForgeMainWindow(QMainWindow):
 
             if not visible:
                 self._cmb_device.addItem(t("app_no_device"))
+                if had_selection:
+                    removed_notice = True
                 self._selected_device_path = ""
             else:
-                for d in visible:
-                    sz_txt = format_bytes(d.get("size_bytes", 0))
-                    vtoy = " (Multi-systèmes)" if d.get("ventoy_detected") else ""
-                    if self._simple_mode:
-                        self._cmb_device.addItem(f"{d.get('model', 'Clé USB')} — {sz_txt}{vtoy}")
-                    else:
-                        lock = " [SYSTÈME VERROUILLÉ]" if d.get("is_system_disk") else ""
-                        self._cmb_device.addItem(f"{d.get('model', 'Disque')} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
-
-                # Restore selection
-                match_idx = next((i for i, d in enumerate(visible) if d["path"] == self._selected_device_path), None)
-                if match_idx is not None:
-                    self._cmb_device.setCurrentIndex(match_idx)
-                else:
+                match_idx = next((i for i, d in enumerate(visible) if d["path"] == had_selection), None) if had_selection else None
+                if had_selection and match_idx is None:
+                    # Target disappeared: NEVER silently switch to another disk!
+                    self._visible_devices = []
+                    self._cmb_device.addItem(t("app_select_device_placeholder"))
+                    for d in visible:
+                        sz_txt = format_bytes(d.get("size_bytes", 0))
+                        vtoy = " (Multi-systèmes)" if d.get("ventoy_detected") else ""
+                        if self._simple_mode:
+                            self._cmb_device.addItem(f"{d.get('model', 'Clé USB')} — {sz_txt}{vtoy}")
+                        else:
+                            lock = " [SYSTÈME VERROUILLÉ]" if d.get("is_system_disk") else ""
+                            self._cmb_device.addItem(f"{d.get('model', 'Disque')} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
+                    self._visible_devices = [{}] + visible
                     self._cmb_device.setCurrentIndex(0)
-                    self._selected_device_path = visible[0]["path"]
+                    self._selected_device_path = ""
+                    removed_notice = True
+                else:
+                    for d in visible:
+                        sz_txt = format_bytes(d.get("size_bytes", 0))
+                        vtoy = " (Multi-systèmes)" if d.get("ventoy_detected") else ""
+                        if self._simple_mode:
+                            self._cmb_device.addItem(f"{d.get('model', 'Clé USB')} — {sz_txt}{vtoy}")
+                        else:
+                            lock = " [SYSTÈME VERROUILLÉ]" if d.get("is_system_disk") else ""
+                            self._cmb_device.addItem(f"{d.get('model', 'Disque')} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
+                    if match_idx is not None:
+                        self._cmb_device.setCurrentIndex(match_idx)
+                    else:
+                        self._cmb_device.setCurrentIndex(0)
+                        self._selected_device_path = visible[0]["path"]
         finally:
             self._syncing_dropdown = False
 
+        if removed_notice:
+            self.show_toast(t("device_removed_notice"), level="warn")
         self._sync_selected_device()
 
     def _on_device_selected(self, idx: int) -> None:
         if self._syncing_dropdown or idx < 0 or idx >= len(self._visible_devices):
             return
-        self._selected_device_path = self._visible_devices[idx]["path"]
+        self._selected_device_path = self._visible_devices[idx].get("path", "")
         self._sync_selected_device()
 
     def get_selected_device(self) -> Optional[Dict[str, Any]]:
@@ -664,7 +702,31 @@ class BootForgeMainWindow(QMainWindow):
         else:
             self._lbl_status_badge.setText(t("status_badge_error"))
             self.show_toast(f"Échec de l'opération : {err_msg or f'Code {exit_code}'}", level="error")
-        self.refresh_devices()
+        if self._deferred_hotplug_refresh:
+            self._deferred_hotplug_refresh = False
+        self.refresh_devices(silent=True)
+
+    def _fire_hotplug_refresh(self) -> None:
+        if self._task_ctrl.is_busy():
+            self._deferred_hotplug_refresh = True
+            return
+        self.refresh_devices(silent=True)
+
+    def nativeEvent(self, eventType: Any, message: Any) -> tuple[bool, int]:
+        """Handle Windows WM_DEVICECHANGE (0x0219) USB hotplug notifications."""
+        if sys.platform == "win32" and eventType == b"windows_generic_MSG" and message:
+            try:
+                import ctypes.wintypes
+
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0219 and msg.wParam in (0x8000, 0x8004, 0x0007):
+                    if self._task_ctrl.is_busy():
+                        self._deferred_hotplug_refresh = True
+                    else:
+                        self._hotplug_timer.start(650)
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
 
     def _handle_busy_changed(self, busy: bool) -> None:
         self._btn_cancel.setVisible(busy)

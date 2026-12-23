@@ -63,6 +63,8 @@ class BootForgeWindow(Adw.ApplicationWindow):
         self._mode_updating = False
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._hotplug_timer_id = 0
+        self._refresh_gen = 0
+        self._deferred_hotplug_refresh = False
         self._allow_close_now = False
 
         prefs = load_prefs()
@@ -374,6 +376,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
 
     def _on_hotplug_event(self, *_args: Any) -> None:
         if self._proc.is_busy():
+            self._deferred_hotplug_refresh = True
             return
         if self._hotplug_timer_id:
             GLib.source_remove(self._hotplug_timer_id)
@@ -619,11 +622,15 @@ class BootForgeWindow(Adw.ApplicationWindow):
         ).present(self)
 
     def refresh_devices(self, silent: bool = False) -> None:
+        self._refresh_gen += 1
+        req_gen = self._refresh_gen
         if not silent:
             self._btn_refresh_dev.set_sensitive(False)
         prev_paths = {d["path"] for d in self._devices}
 
         def _ok(devs: List[Dict[str, Any]]) -> None:
+            if req_gen != self._refresh_gen:
+                return
             self._btn_refresh_dev.set_sensitive(True)
             new_paths = {d["path"] for d in devs}
             self._devices = devs
@@ -632,6 +639,8 @@ class BootForgeWindow(Adw.ApplicationWindow):
                 self.show_toast(t("app_hotplug_changed"))
 
         def _err(msg: str) -> None:
+            if req_gen != self._refresh_gen:
+                return
             self._btn_refresh_dev.set_sensitive(True)
             self.append_log("error", f"Erreur lecture disques : {msg}")
 
@@ -656,6 +665,8 @@ class BootForgeWindow(Adw.ApplicationWindow):
         self._rebuild_device_dropdown()
 
     def _rebuild_device_dropdown(self) -> None:
+        had_selection = self._selected_device_path
+        removed_notice = False
         locked_count = sum(1 for d in self._devices if d.get("is_system_disk"))
         self._chk_locked.set_label(f"{t('app_system_disks')} ({locked_count})")
 
@@ -669,7 +680,15 @@ class BootForgeWindow(Adw.ApplicationWindow):
         labels: List[str] = []
         if not visible:
             labels.append(t("app_no_device"))
+            if had_selection:
+                removed_notice = True
         else:
+            match_idx = next((i for i, d in enumerate(visible) if d["path"] == had_selection), None) if had_selection else None
+            if had_selection and match_idx is None:
+                # Target disappeared: NEVER silently switch to another disk!
+                labels.append(t("app_select_device_placeholder"))
+                self._visible_devices = [{}] + visible
+                removed_notice = True
             for d in visible:
                 if self._simple_mode:
                     vtoy_tag = " (Multi-OS)" if d.get("ventoy_detected") else ""
@@ -687,19 +706,25 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self._dev_dropdown.set_model(Gtk.StringList.new(labels))
             idx = 0
             if visible:
-                match_idx = next((i for i, d in enumerate(visible) if d["path"] == self._selected_device_path), None)
-                if match_idx is not None:
-                    idx = match_idx
+                if removed_notice:
+                    idx = 0
+                    self._selected_device_path = ""
                 else:
-                    safe_idx = next((i for i, d in enumerate(visible) if not d.get("is_system_disk")), 0)
-                    idx = safe_idx
-                    self._selected_device_path = visible[idx]["path"]
+                    match_idx = next((i for i, d in enumerate(visible) if d["path"] == had_selection), None)
+                    if match_idx is not None:
+                        idx = match_idx
+                    else:
+                        safe_idx = next((i for i, d in enumerate(visible) if not d.get("is_system_disk")), 0)
+                        idx = safe_idx
+                        self._selected_device_path = visible[idx]["path"]
             else:
                 self._selected_device_path = ""
             self._dev_dropdown.set_selected(idx)
         finally:
             self._dropdown_updating = False
 
+        if removed_notice:
+            self.show_toast(t("device_removed_notice"))
         self._sync_selected_device_ui()
 
     def _on_device_selected(self, dropdown: Gtk.DropDown, _pspec: Any) -> None:
@@ -707,7 +732,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             return
         idx = dropdown.get_selected()
         if 0 <= idx < len(self._visible_devices):
-            self._selected_device_path = self._visible_devices[idx]["path"]
+            self._selected_device_path = self._visible_devices[idx].get("path", "")
         else:
             self._selected_device_path = ""
         self._sync_selected_device_ui()
@@ -799,6 +824,8 @@ class BootForgeWindow(Adw.ApplicationWindow):
                     if self._simple_mode
                     else f"Opération arrêtée ou en erreur (code {exit_code})."
                 )
+            if self._deferred_hotplug_refresh:
+                self._deferred_hotplug_refresh = False
             self.refresh_devices(silent=True)
             self._sync_all_views()
 

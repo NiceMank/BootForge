@@ -1676,6 +1676,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "Opération annulée : la clé USB sélectionnée a changé depuis la confirmation.",
         "en": "Operation aborted: the selected USB drive changed after confirmation.",
     },
+    "device_removed_notice": {
+        "fr": "La clé USB sélectionnée a été débranchée. Choisissez un périphérique.",
+        "en": "The selected USB drive was disconnected. Please choose a device.",
+    },
+    "app_select_device_placeholder": {
+        "fr": "— Sélectionnez une clé USB —",
+        "en": "— Select a USB drive —",
+    },
 }
 
 

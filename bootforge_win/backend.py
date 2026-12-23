@@ -15,7 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
 
 from engine.catalog import default_downloads_dir
 from engine.iso_inspector import compute_hashes
@@ -39,12 +39,33 @@ class _CallableWorker(QThread):
             self.finished_err.emit(str(exc))
 
 
+class _CallbackBridge(QObject):
+    """QObject living on the GUI thread so QueuedConnection strictly dispatches callbacks there."""
+
+    def __init__(
+        self,
+        on_ok: Callable[[Any], None],
+        on_err: Callable[[str], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._on_ok = on_ok
+        self._on_err = on_err
+
+    def dispatch_ok(self, value: Any) -> None:
+        self._on_ok(value)
+
+    def dispatch_err(self, message: str) -> None:
+        self._on_err(message)
+
+
 class AsyncHelper(QObject):
-    """Manage background QThreads cleanly without premature GC."""
+    """Manage background QThreads cleanly without premature GC, dispatching callbacks on GUI thread."""
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._threads: List[QThread] = []
+        self._bridges: List[_CallbackBridge] = []
         self_ref = weakref.ref(self)
 
         def _on_exit() -> None:
@@ -56,16 +77,21 @@ class AsyncHelper(QObject):
 
     def run_fn(self, fn: Callable[[], Any], on_ok: Callable[[Any], None], on_err: Callable[[str], None]) -> None:
         t = _CallableWorker(fn, self)
+        bridge = _CallbackBridge(on_ok, on_err, self)
         self._threads.append(t)
+        self._bridges.append(bridge)
 
         def _cleanup() -> None:
             if t in self._threads:
                 self._threads.remove(t)
+            if bridge in self._bridges:
+                self._bridges.remove(bridge)
+            bridge.deleteLater()
             t.deleteLater()
 
-        t.finished_ok.connect(on_ok)
-        t.finished_err.connect(on_err)
-        t.finished.connect(_cleanup)
+        t.finished_ok.connect(bridge.dispatch_ok, Qt.ConnectionType.QueuedConnection)
+        t.finished_err.connect(bridge.dispatch_err, Qt.ConnectionType.QueuedConnection)
+        t.finished.connect(_cleanup, Qt.ConnectionType.QueuedConnection)
         t.start()
 
     def wait_all(self, timeout_ms: int = 25000) -> None:
