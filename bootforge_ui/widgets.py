@@ -945,12 +945,14 @@ class UpdatesDialog(Adw.Dialog):
             except Exception as exc:
                 self._busy_net = False
                 self._btn_check.set_sensitive(True)
+                self._btn_install.set_sensitive(bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy()))
                 self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
                 self._on_toast(str(exc))
                 return
             if not started:
                 self._busy_net = False
                 self._btn_check.set_sensitive(True)
+                self._btn_install.set_sensitive(bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy()))
                 self._row_ver.set_subtitle(t("update_status_busy"))
             return
 
@@ -967,6 +969,7 @@ class UpdatesDialog(Adw.Dialog):
         except Exception as exc:
             self._busy_net = False
             self._btn_check.set_sensitive(True)
+            self._btn_install.set_sensitive(bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy()))
             self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
             self._on_toast(str(exc))
 
@@ -974,6 +977,13 @@ class UpdatesDialog(Adw.Dialog):
         self._busy_net = False
         self._btn_check.set_sensitive(True)
         if not ok:
+            can_retry = bool(
+                self._result
+                and self._result.status == "available"
+                and self._result.verified
+                and not self._is_busy()
+            )
+            self._btn_install.set_sensitive(can_retry)
             self._row_ver.set_subtitle(t("update_status_blocked", reason=err))
             self._on_toast(err)
             return

@@ -116,6 +116,7 @@ class ActiveProcessController:
         self._worker_thread: Optional[threading.Thread] = None
         self._cancel_channel: Optional[Any] = None
         self._busy = False
+        self._is_update_job = False
         self._cancel_flag = threading.Event()
 
     def is_busy(self) -> bool:
@@ -136,23 +137,40 @@ class ActiveProcessController:
         th = threading.Thread(target=target, daemon=True)
         with self._lock:
             self._worker_thread = th
-        th.start()
+        try:
+            th.start()
+        except Exception:
+            with self._lock:
+                if self._worker_thread is th:
+                    self._worker_thread = None
+            raise
 
     def cancel(self) -> bool:
+        from engine.proc_control import get_global_registry, terminate_process_tree
+
         self._cancel_flag.set()
         with self._lock:
             proc = self._proc
             channel = self._cancel_channel
+            is_update = self._is_update_job
         if channel is not None:
             channel.signal_cancel()
+        if is_update:
+            reg = get_global_registry()
+            reg.request_cancel()
+            try:
+                threading.Thread(target=reg.terminate_all, args=(1.5, 2.0), daemon=True).start()
+            except Exception:
+                reg.terminate_all(1.5, 2.0)
         if proc is not None and proc.poll() is None:
-            from engine.proc_control import terminate_process_tree
-
-            threading.Thread(
-                target=terminate_process_tree,
-                args=(proc, 1.5, 2.0),
-                daemon=True,
-            ).start()
+            try:
+                threading.Thread(
+                    target=terminate_process_tree,
+                    args=(proc, 1.5, 2.0),
+                    daemon=True,
+                ).start()
+            except Exception:
+                terminate_process_tree(proc, 1.5, 2.0)
             return True
         return True
 
@@ -163,20 +181,26 @@ class ActiveProcessController:
         thread_timeout_sec: float = 8.0,
     ) -> bool:
         """Request cancel, terminate active process group with kill escalation, and wait for worker exit."""
-        from engine.proc_control import terminate_process_tree
+        from engine.proc_control import get_global_registry, terminate_process_tree
 
         self._cancel_flag.set()
         with self._lock:
             proc = self._proc
             channel = self._cancel_channel
             th = self._worker_thread
+            is_update = self._is_update_job
 
         if channel is not None:
             channel.signal_cancel()
 
         proc_dead = True
+        if is_update:
+            reg = get_global_registry()
+            reg.request_cancel()
+            if not reg.terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec):
+                proc_dead = False
         if proc is not None and proc.poll() is None:
-            proc_dead = terminate_process_tree(proc, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
+            proc_dead = terminate_process_tree(proc, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec) and proc_dead
 
         if th is not None and th.is_alive() and th is not threading.current_thread():
             th.join(timeout=max(0.1, thread_timeout_sec))
@@ -188,6 +212,7 @@ class ActiveProcessController:
             if proc_dead and not still_running:
                 self._proc = None
                 self._busy = False
+                self._is_update_job = False
                 self._worker_thread = None
 
         return proc_dead and not still_running
@@ -305,7 +330,18 @@ class ActiveProcessController:
                         pass
                 self._safe_idle_call(on_done, exit_code == 0, exit_code)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            with self._lock:
+                self._proc = None
+                self._cancel_channel = None
+                self._busy = False
+            self._cancel_flag.clear()
+            cancel_channel.cleanup()
+            self._safe_idle_call(on_telemetry, {"type": "error", "message": str(exc)})
+            self._safe_idle_call(on_done, False, 1)
+            return False
         return True
 
     def run_hash_check(
@@ -396,7 +432,17 @@ class ActiveProcessController:
                 cancel_channel.cleanup()
                 self._safe_idle_call(on_done, hash_res, err_msg)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            with self._lock:
+                self._proc = None
+                self._cancel_channel = None
+                self._busy = False
+            self._cancel_flag.clear()
+            cancel_channel.cleanup()
+            self._safe_idle_call(on_done, None, str(exc))
+            return False
         return True
 
     def run_update_install(
@@ -406,19 +452,23 @@ class ActiveProcessController:
         on_done: Callable[[bool, Dict[str, Any], str], None],
     ) -> bool:
         """Download and install a verified BootForge update under the global busy/cancel guard."""
+        from engine.proc_control import get_global_registry
         from engine.updater import apply_downloaded_update, download_verified_update
 
         with self._lock:
             if self._busy:
                 return False
             self._busy = True
+            self._is_update_job = True
             self._cancel_flag.clear()
 
         def _worker() -> None:
             ok = False
             outcome: Dict[str, Any] = {}
             err = ""
+            reg = get_global_registry()
             try:
+                reg.reset(force=False)
                 if self._cancel_flag.is_set():
                     raise InterruptedError("Mise à jour annulée.")
                 asset_path = download_verified_update(
@@ -433,12 +483,22 @@ class ActiveProcessController:
             except Exception as exc:
                 err = str(exc)
             finally:
+                reg.reset(force=False)
                 with self._lock:
+                    self._is_update_job = False
                     self._busy = False
                 self._cancel_flag.clear()
                 self._safe_idle_call(on_done, ok, outcome, err)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            with self._lock:
+                self._is_update_job = False
+                self._busy = False
+            self._cancel_flag.clear()
+            self._safe_idle_call(on_done, False, {}, str(exc))
+            return False
         return True
 
     def run_catalog_download(
@@ -513,7 +573,14 @@ class ActiveProcessController:
                 self._cancel_flag.clear()
                 self._safe_idle_call(on_done, ok_dl, msg_dl)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            with self._lock:
+                self._busy = False
+            self._cancel_flag.clear()
+            self._safe_idle_call(on_done, False, str(exc))
+            return False
         return True
 
 

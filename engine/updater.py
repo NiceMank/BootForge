@@ -603,7 +603,13 @@ def apply_downloaded_update(
         else:
             from engine.proc_control import get_global_registry
 
-            proc = get_global_registry().run_managed(cmd, capture_output=True, text=True, check=False)
+            proc = get_global_registry().run_managed(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
             if proc.returncode != 0:
                 raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f"pkexec code {proc.returncode}")
         return {"action": "installed_deb", "should_restart": True, "path": str(resolved)}

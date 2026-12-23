@@ -234,13 +234,22 @@ def emit_log(level: str, message: str) -> None:
     emit("log", level=level, message=message)
 
 
-def run_cmd(cmd: List[str], check: bool = True, stdin_data: Optional[str] = None) -> subprocess.CompletedProcess:
+def run_cmd(
+    cmd: List[str],
+    check: bool = True,
+    stdin_data: Optional[str] = None,
+    timeout: Optional[float] = None,
+) -> subprocess.CompletedProcess:
     emit_log("cmd", f"$ {' '.join(cmd)}")
+    effective_timeout = timeout
+    if effective_timeout is None and cmd and os.path.basename(cmd[0]) in ("umount", "udevadm", "blockdev", "partprobe"):
+        effective_timeout = 30.0
     proc = _PROC_REGISTRY.run_managed(
         cmd,
         stdin_data=stdin_data,
         capture_output=True,
         text=True,
+        timeout=effective_timeout,
         check=False,
     )
     if proc.stdout:
@@ -311,46 +320,15 @@ def _safe_umount_cleanup(mnt_dir: str) -> None:
 
 
 def _copy_dir_no_symlinks(src_dir: str, dst_dir: Path) -> List[str]:
-    """Recursively copy driver directory while skipping symlinks, logging skipped entries, and fsyncing."""
-    src_root = Path(os.path.realpath(src_dir))
-    skipped: List[str] = []
-    for root, dirs, files in os.walk(src_root, followlinks=False):
-        _check_cancelled()
-        kept_dirs: List[str] = []
-        for d in dirs:
-            dp = Path(root) / d
-            if dp.is_symlink():
-                rel_d = str(dp.relative_to(src_root))
-                skipped.append(rel_d)
-                emit_log("warn", f"Dossier lien symbolique ignoré (pilotes) : {rel_d}")
-            else:
-                kept_dirs.append(d)
-        dirs[:] = kept_dirs
-        rel = Path(root).relative_to(src_root)
-        target_sub = dst_dir / rel
-        target_sub.mkdir(parents=True, exist_ok=True)
-        for fn in files:
-            _check_cancelled()
-            sf = Path(root) / fn
-            rel_f = str(sf.relative_to(src_root))
-            if sf.is_symlink():
-                skipped.append(rel_f)
-                emit_log("warn", f"Lien symbolique ignoré (pilotes) : {rel_f}")
-                continue
-            if not sf.is_file():
-                skipped.append(rel_f)
-                emit_log("warn", f"Entrée non régulière ignorée (pilotes) : {rel_f}")
-                continue
-            dst_f = target_sub / fn
-            shutil.copy2(sf, dst_f)
-            try:
-                with open(dst_f, "rb") as _df:
-                    os.fsync(_df.fileno())
-            except OSError:
-                pass
-    if skipped:
-        emit_log("warn", f"{len(skipped)} élément(s) ignoré(s) pendant l’injection des pilotes.")
-    return skipped
+    """Recursively copy driver directory in cancelable chunks while logging skipped symlinks and fsyncing."""
+    from engine.proc_control import copy_drivers_dir_cancelable
+
+    return copy_drivers_dir_cancelable(
+        src_dir,
+        dst_dir,
+        cancel_check=_is_job_cancelled,
+        emit_log_fn=emit_log,
+    )
 
 
 def _copy_file_with_cancel(src: Path, dst: Path, chunk_size: int = 1024 * 1024) -> int:
@@ -1036,6 +1014,7 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
             stdin_data=stdin_answers,
             capture_output=True,
             text=True,
+            timeout=600,
             check=False,
         )
         if proc.stdout:

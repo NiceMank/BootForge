@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
 
 
 def popen_new_group_kwargs() -> Dict[str, Any]:
@@ -654,27 +656,48 @@ class ProcessRegistry:
                     t_err.start()
                     readers.append(t_err)
 
+            stdin_stop = threading.Event()
+            stdin_writer: Optional[threading.Thread] = None
             if stdin_data is not None and proc.stdin is not None:
-                try:
-                    proc.stdin.write(stdin_data)
-                    proc.stdin.flush()
-                except (OSError, BrokenPipeError):
-                    pass
-                finally:
+                def _feed_stdin(stream: Any, payload: Any) -> None:
+                    chunk_len = 65536
+                    pos = 0
+                    total_len = len(payload)
                     try:
-                        proc.stdin.close()
-                    except OSError:
+                        while pos < total_len and not stdin_stop.is_set() and not self._cancelled.is_set():
+                            stream.write(payload[pos : pos + chunk_len])
+                            stream.flush()
+                            pos += chunk_len
+                    except (OSError, BrokenPipeError, ValueError):
                         pass
+                    finally:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+
+                stdin_writer = threading.Thread(
+                    target=_feed_stdin,
+                    args=(proc.stdin, stdin_data),
+                    daemon=True,
+                )
+                stdin_writer.start()
 
             deadline = (time.monotonic() + timeout) if timeout is not None else None
             while proc.poll() is None:
                 if self._cancelled.is_set():
+                    stdin_stop.set()
                     terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
                     raise InterruptedError("Opération annulée pendant l'exécution de la commande.")
                 if deadline is not None and time.monotonic() >= deadline:
+                    stdin_stop.set()
                     terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
                     raise subprocess.TimeoutExpired(cmd, timeout or 0)
                 time.sleep(0.05)
+
+            stdin_stop.set()
+            if stdin_writer is not None:
+                stdin_writer.join(timeout=0.2)
 
             if self._cancelled.is_set():
                 terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
@@ -718,6 +741,8 @@ class ProcessRegistry:
                             st.close()
                         except OSError:
                             pass
+                for rt in readers:
+                    rt.join(timeout=0.2)
             raise
         finally:
             if proc is not None:
@@ -865,3 +890,101 @@ def write_backup_stream_atomic(
         except OSError:
             pass
         raise
+
+
+def copy_file_chunked_cancelable(
+    src: Path,
+    dst: Path,
+    *,
+    cancel_check: Callable[[], bool],
+    chunk_size: int = 1024 * 1024,
+    fsync: bool = True,
+) -> int:
+    """Copy a single file in bounded chunks, aborting mid-file on cancel and removing partials."""
+    if cancel_check():
+        raise InterruptedError("Copie interrompue par l'utilisateur.")
+    copied = 0
+    try:
+        with open(src, "rb") as fin, open(dst, "wb") as fout:
+            while True:
+                if cancel_check():
+                    raise InterruptedError("Copie interrompue par l'utilisateur.")
+                buf = fin.read(chunk_size)
+                if not buf:
+                    break
+                fout.write(buf)
+                copied += len(buf)
+            if cancel_check():
+                raise InterruptedError("Copie interrompue par l'utilisateur.")
+            fout.flush()
+            if fsync:
+                try:
+                    os.fsync(fout.fileno())
+                except OSError:
+                    pass
+    except BaseException:
+        try:
+            dst.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    try:
+        shutil.copystat(src, dst, follow_symlinks=False)
+    except OSError:
+        pass
+    return copied
+
+
+def copy_drivers_dir_cancelable(
+    src_dir: str,
+    dst_dir: Path,
+    *,
+    cancel_check: Callable[[], bool],
+    emit_log_fn: Optional[Callable[[str, str], None]] = None,
+    chunk_size: int = 1024 * 1024,
+) -> List[str]:
+    """Recursively copy a driver tree with chunked mid-file cancel, fsync, and explicit symlink logging."""
+    src_root = Path(os.path.realpath(src_dir))
+    skipped: List[str] = []
+    for root, dirs, files in os.walk(src_root, followlinks=False):
+        if cancel_check():
+            raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
+        kept_dirs: List[str] = []
+        for d in dirs:
+            dp = Path(root) / d
+            if dp.is_symlink():
+                rel_d = str(dp.relative_to(src_root))
+                skipped.append(rel_d)
+                if emit_log_fn is not None:
+                    emit_log_fn("warn", f"Dossier lien symbolique ignoré (pilotes) : {rel_d}")
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        rel = Path(root).relative_to(src_root)
+        target_sub = dst_dir / rel
+        target_sub.mkdir(parents=True, exist_ok=True)
+        for fn in files:
+            if cancel_check():
+                raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
+            sf = Path(root) / fn
+            rel_f = str(sf.relative_to(src_root))
+            if sf.is_symlink():
+                skipped.append(rel_f)
+                if emit_log_fn is not None:
+                    emit_log_fn("warn", f"Lien symbolique ignoré (pilotes) : {rel_f}")
+                continue
+            if not sf.is_file():
+                skipped.append(rel_f)
+                if emit_log_fn is not None:
+                    emit_log_fn("warn", f"Entrée non régulière ignorée (pilotes) : {rel_f}")
+                continue
+            copy_file_chunked_cancelable(
+                sf,
+                target_sub / fn,
+                cancel_check=cancel_check,
+                chunk_size=chunk_size,
+                fsync=True,
+            )
+    if skipped and emit_log_fn is not None:
+        emit_log_fn("warn", f"{len(skipped)} élément(s) ignoré(s) pendant l’injection des pilotes.")
+    return skipped

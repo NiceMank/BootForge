@@ -138,7 +138,9 @@ def _collect_sys_usb_metadata(dev_name: str) -> tuple[Optional[int], Optional[st
 
     if vid_pid is None and shutil.which("udevadm"):
         try:
-            proc = subprocess.run(
+            from engine.proc_control import get_global_registry
+
+            proc = get_global_registry().run_managed(
                 ["udevadm", "info", "--query=property", f"--name=/dev/{dev_name}"],
                 capture_output=True,
                 text=True,
@@ -155,7 +157,7 @@ def _collect_sys_usb_metadata(dev_name: str) -> tuple[Optional[int], Optional[st
                 udev_pid = props.get("ID_MODEL_ID") or ""
                 if udev_vid and udev_pid:
                     vid_pid = f"{udev_vid}:{udev_pid}"
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, InterruptedError):
             pass
 
     return speed_mbps, vid_pid
@@ -285,7 +287,9 @@ def list_block_devices() -> List[Dict[str, Any]]:
 
         return list_windows_block_devices()
 
-    proc = subprocess.run(
+    from engine.proc_control import get_global_registry
+
+    proc = get_global_registry().run_managed(
         [
             "lsblk",
             "-J",
@@ -330,7 +334,9 @@ def validate_target_device(
         )
 
     if devices is None:
-        proc = subprocess.run(
+        from engine.proc_control import get_global_registry
+
+        proc = get_global_registry().run_managed(
             [
                 "lsblk",
                 "-J",

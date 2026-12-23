@@ -119,16 +119,19 @@ class Phase2RegressionTests(unittest.TestCase):
         with self.assertRaises(disk_utils.SafetyViolationError):
             disk_utils.validate_target_device("/dev/sdb", devices=[usb_ro])
 
+        from engine.proc_control import get_global_registry
+
+        reg = get_global_registry()
         # Disappeared USB (not in live lsblk output)
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout='{"blockdevices": []}', stderr="")):
+        with mock.patch.object(reg, "run_managed", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout='{"blockdevices": []}', stderr="")):
             with self.assertRaises(disk_utils.SafetyViolationError):
                 disk_utils.validate_target_device("/dev/sdb")
 
         # Corrupted lsblk JSON / timeout propagates cleanly without silent ignore
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout="{broken", stderr="")):
+        with mock.patch.object(reg, "run_managed", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout="{broken", stderr="")):
             with self.assertRaises(json.JSONDecodeError):
                 disk_utils.list_block_devices()
-        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("lsblk", 5)):
+        with mock.patch.object(reg, "run_managed", side_effect=subprocess.TimeoutExpired("lsblk", 5)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 disk_utils.validate_target_device("/dev/sdb")
 

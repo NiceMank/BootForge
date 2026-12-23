@@ -151,7 +151,13 @@ class WinTaskController(QObject):
         th = threading.Thread(target=target, daemon=True)
         with self._lock:
             self._worker_thread = th
-        th.start()
+        try:
+            th.start()
+        except Exception:
+            with self._lock:
+                if self._worker_thread is th:
+                    self._worker_thread = None
+            raise
 
     def cancel(self) -> None:
         from engine.proc_control import get_global_registry, terminate_process_tree
@@ -166,11 +172,14 @@ class WinTaskController(QObject):
         if channel is not None:
             channel.signal_cancel()
         if proc is not None and proc.poll() is None:
-            threading.Thread(
-                target=terminate_process_tree,
-                args=(proc, 1.5, 2.0),
-                daemon=True,
-            ).start()
+            try:
+                threading.Thread(
+                    target=terminate_process_tree,
+                    args=(proc, 1.5, 2.0),
+                    daemon=True,
+                ).start()
+            except Exception:
+                terminate_process_tree(proc, 1.5, 2.0)
 
     def wait_all(self, timeout_ms: int = 10000) -> bool:
         """Wait for the active job worker thread (if any) to terminate."""
@@ -349,7 +358,19 @@ class WinTaskController(QObject):
                                 pass
                 self.job_done.emit(exit_code == 0 and not keep_locked, exit_code, msg)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            with self._lock:
+                self._active_proc = None
+                self._uac_handle = None
+                self._uac_job_handle = None
+                self._cancel_channel = None
+                self._is_engine_job = False
+            self._set_busy(False)
+            cancel_channel.cleanup()
+            self.job_done.emit(False, 1, str(exc))
+            return False
         return True
 
     def _emit_raw_line(self, raw: str) -> None:
@@ -552,10 +573,12 @@ class WinTaskController(QObject):
         return int(exit_code_c.value), ""
 
     def run_hash_check(self, file_path: str, expected_hash: str) -> bool:
-        if self._busy:
-            return False
-        self._cancel_flag.clear()
-        self._set_busy(True)
+        with self._lock:
+            if self._busy or self._untracked_elevated_active:
+                return False
+            self._busy = True
+            self._cancel_flag.clear()
+        self.busy_changed.emit(True)
 
         def _worker() -> None:
             res = None
@@ -584,14 +607,21 @@ class WinTaskController(QObject):
                 self._set_busy(False)
                 self.hash_done.emit(res, err)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            self._set_busy(False)
+            self.hash_done.emit(None, str(exc))
+            return False
         return True
 
     def run_catalog_download(self, item: Dict[str, str], dest_dir: str) -> bool:
-        if self._busy:
-            return False
-        self._cancel_flag.clear()
-        self._set_busy(True)
+        with self._lock:
+            if self._busy or self._untracked_elevated_active:
+                return False
+            self._busy = True
+            self._cancel_flag.clear()
+        self.busy_changed.emit(True)
 
         def _worker() -> None:
             ok = False
@@ -652,5 +682,10 @@ class WinTaskController(QObject):
                 self._set_busy(False)
                 self.download_done.emit(ok, msg)
 
-        self._start_worker(_worker)
+        try:
+            self._start_worker(_worker)
+        except Exception as exc:
+            self._set_busy(False)
+            self.download_done.emit(False, str(exc))
+            return False
         return True

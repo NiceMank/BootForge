@@ -476,6 +476,7 @@ def _run_diskpart(commands: List[str], emit_log: Callable[[str, str], None]) -> 
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=180,
         check=False,
     )
     if proc.stdout:
@@ -812,7 +813,11 @@ def execute_win_flash_direct(
             extracted_tmp = tempfile.mkdtemp(prefix="bf_winiso_")
             from engine.proc_control import get_global_registry
 
-            get_global_registry().run_managed([sevenzip, "x", image_path, f"-o{extracted_tmp}", "-y"], check=True)
+            get_global_registry().run_managed(
+                [sevenzip, "x", image_path, f"-o{extracted_tmp}", "-y"],
+                timeout=1800,
+                check=True,
+            )
             iso_root = Path(extracted_tmp)
 
         wim_candidates = (iso_root / "sources" / "install.wim", iso_root / "x64" / "sources" / "install.wim")
@@ -915,6 +920,7 @@ def execute_win_flash_direct(
                 ],
                 capture_output=True,
                 text=True,
+                timeout=1800,
                 check=False,
             )
             if proc.returncode != 0:
@@ -936,25 +942,11 @@ def execute_win_flash_direct(
             (usb_root / "autounattend.xml").write_text(build_autounattend_xml(win_tweaks), encoding="utf-8")
 
         if driver_dir and os.path.isdir(os.path.realpath(driver_dir)):
-            from engine.proc_control import get_global_registry
-
-            _reg = get_global_registry()
             emit_progress(94, "drivers", "Injection du dossier de pilotes ($WinPEDriver$)...")
             dest_drv = usb_root / "$WinPEDriver$"
-            src_root = Path(os.path.realpath(driver_dir))
-            for root, dirs, files in os.walk(src_root, followlinks=False):
-                if _reg.is_cancelled():
-                    raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
-                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-                rel = Path(root).relative_to(src_root)
-                target_sub = dest_drv / rel
-                target_sub.mkdir(parents=True, exist_ok=True)
-                for fn in files:
-                    if _reg.is_cancelled():
-                        raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
-                    sf = Path(root) / fn
-                    if not sf.is_symlink() and sf.is_file():
-                        shutil.copy2(sf, target_sub / fn)
+            drv_skipped = _copy_drivers_dir_win(driver_dir, dest_drv, emit_log)
+            if drv_skipped:
+                emit("copy_warning", count=len(drv_skipped), skipped=drv_skipped[:50])
 
         emit_progress(100, "done", "Clé USB bootable créée avec succès !")
     finally:
@@ -962,6 +954,22 @@ def execute_win_flash_direct(
             _dismount_iso(image_path)
         if extracted_tmp:
             shutil.rmtree(extracted_tmp, ignore_errors=True)
+
+
+def _copy_drivers_dir_win(
+    src_dir: str,
+    dst_dir: Path,
+    emit_log: Optional[Callable[[str, str], None]] = None,
+) -> List[str]:
+    """Copy Windows driver directory in cancelable chunks, fsyncing and logging skipped symlinks."""
+    from engine.proc_control import copy_drivers_dir_cancelable, get_global_registry
+
+    return copy_drivers_dir_cancelable(
+        src_dir,
+        dst_dir,
+        cancel_check=get_global_registry().is_cancelled,
+        emit_log_fn=emit_log,
+    )
 
 
 def execute_win_ventoy(
@@ -1053,6 +1061,7 @@ def execute_win_ventoy(
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=600,
             check=False,
         )
         if proc.returncode != 0:
