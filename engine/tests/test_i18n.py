@@ -155,17 +155,16 @@ class BootForgeI18nTests(unittest.TestCase):
                 mismatches.append((key, sorted(ph_fr), sorted(ph_en)))
         self.assertEqual(mismatches, [], f"Placeholder mismatches between fr and en: {mismatches}")
 
-    def test_no_hardcoded_french_ui_literals(self):
+    @staticmethod
+    def _extract_hardcoded_french(source: str, filename: str = "<mem>") -> list[tuple[int, str, str]]:
         import ast
         import re
-        from pathlib import Path
 
-        root = Path(__file__).resolve().parents[2]
         fr_hint = re.compile(
-            r"[àâäéèêëîïôöùûüçœ’«»]|(Choisir|Analyser|Aucun|Fichier|Clé|Dossier|Options|Mode |Schéma|Système|Formatage|Nom |Espace|Installer|Créer|Copier|Supprimer|Annuler|Fermer|Mémoire|Persistance|Télécharg|Mise à jour|Journal|Erreur|Prêt|En attente|Alerte|Astuce|Vérif|Outils|Aperçu|Paramètres|Configuration|Restaurer|Sauvegarder|Vitesse|Taille|Délai|Table |Prise |Masquer|Afficher|Ignorer|Autoriser|Contournement|Compte|Mot de passe|Langue|Personnalis|Conserver|Ajouter|Appliquer|Exécuter|Lire |Simuler|Démarrer|Lecture|Analyse|Test |Réinitialis|Effacer|Branchez|Sélectionnez|Cliquez|Glissez|Veuillez|Toutes|Tous )",
+            r"[àâäéèêëîïôöùûüçœ’«»]|(Choisir|Analyser|Aucun|Fichier|Clé|Dossier|Options|Mode |Schéma|Système|Formatage|Nom |Espace|Installer|Créer|Copie |Copier|en cours|Supprimer|Annuler|Fermer|Mémoire|Persistance|Télécharg|Mise à jour|Journal|Erreur|Prêt|En attente|Alerte|Astuce|Vérif|Outils|Aperçu|Paramètres|Configuration|Restaurer|Sauvegarder|Vitesse|Taille|Délai|Table |Prise |Masquer|Afficher|Ignorer|Autoriser|Contournement|Compte|Mot de passe|Langue|Personnalis|Conserver|Ajouter|Appliquer|Exécuter|Lire |Simuler|Démarrer|Lecture|Analyse|Test |Réinitialis|Effacer|Branchez|Sélectionnez|Cliquez|Glissez|Veuillez|Toutes|Tous |Impossible|Échec|Introuvable|Insuffisant|Annulé|Corrompu|Opération|Périphérique|Chargeur|Partition|Sauvegarde|Image )",
             re.I,
         )
-        widget_funcs = {
+        target_calls = {
             "Label", "Button", "ToggleButton", "CheckButton", "ActionRow", "SwitchRow",
             "EntryRow", "ExpanderRow", "PreferencesGroup", "AlertDialog", "Dialog",
             "FileDialog", "Window", "QLabel", "QPushButton", "QCheckBox", "QRadioButton",
@@ -173,26 +172,122 @@ class BootForgeI18nTests(unittest.TestCase):
             "set_tooltip_text", "setText", "setToolTip", "setWindowTitle", "setPlaceholderText",
             "addItem", "addItems", "make_icon_button", "set_button_text", "_on_toast",
             "show_toast", "set_layout", "present_confirm_destroy_dialog", "ConfirmDestroyDialog",
+            "_on_log", "append_log", "emit_log", "emit_progress", "emit",
+            "RuntimeError", "ValueError", "OSError", "FileNotFoundError", "SafetyViolationError",
+            "InterruptedError", "UpdateVerificationError",
         }
-        # Technical identifier intentionally untranslated
         allow_technical = {"VTOY_DEFAULT_MENU_MODE (TreeView)"}
+        tree = ast.parse(source, filename=filename)
+        hits: list[tuple[int, str, str]] = []
 
-        hits = []
-        for folder in ("bootforge_ui", "bootforge_win"):
+        def _is_t_call(n: ast.AST) -> bool:
+            if not isinstance(n, ast.Call):
+                return False
+            fn = n.func
+            name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+            return name == "t"
+
+        def _collect_strings(expr: ast.AST) -> list[str]:
+            if _is_t_call(expr):
+                return []
+            if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+                return [expr.value]
+            if isinstance(expr, ast.JoinedStr):
+                parts = []
+                for v in expr.values:
+                    if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                        parts.append(v.value)
+                    elif isinstance(v, ast.FormattedValue):
+                        parts.extend(_collect_strings(v.value))
+                return ["".join(parts)] if parts else []
+            if isinstance(expr, ast.IfExp):
+                return _collect_strings(expr.body) + _collect_strings(expr.orelse)
+            if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+                left = _collect_strings(expr.left)
+                right = _collect_strings(expr.right)
+                if left and right:
+                    return ["".join(left) + "".join(right)]
+                return left + right
+            if isinstance(expr, ast.Call):
+                out: list[str] = []
+                for sub in list(expr.args) + [kw.value for kw in expr.keywords]:
+                    out.extend(_collect_strings(sub))
+                return out
+            if isinstance(expr, (ast.Tuple, ast.List)):
+                out = []
+                for elt in expr.elts:
+                    out.extend(_collect_strings(elt))
+                return out
+            return []
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+            if fname not in target_calls:
+                continue
+            seen_on_node: set[str] = set()
+            for snode in list(node.args) + [kw.value for kw in node.keywords]:
+                for val in _collect_strings(snode):
+                    cleaned = val.strip()
+                    if len(cleaned) >= 3 and cleaned not in allow_technical and fr_hint.search(cleaned):
+                        if cleaned not in seen_on_node:
+                            seen_on_node.add(cleaned)
+                            hits.append((node.lineno, fname, cleaned))
+        return hits
+
+    def test_ast_detector_catches_all_16_trapped_forms(self):
+        samples = [
+            'Gtk.Label(label="Choisir une clé")',
+            'Gtk.Label(label=f"Erreur : {code}")',
+            'btn.set_label("Installer" if ok else "Annuler")',
+            'lbl.setText("Téléchargement " + name)',
+            'Adw.ActionRow(title="Options", subtitle="Réglages avancés")',
+            'self._on_toast(f"Clé lue : {n} système(s)")',
+            'self.show_toast("Opération annulée")',
+            'self._on_log("info", f"Analyse de {p}")',
+            'self.append_log("warn", "Périphérique absent")',
+            'emit_log("warn", f"Lien symbolique ignoré : {f}")',
+            'emit_progress(50, "copy", f"Copie en cours ({pct}%)")',
+            'raise RuntimeError("Impossible de monter la partition")',
+            'raise ValueError(f"Taille invalide : {x}")',
+            'raise OSError(f"Espace insuffisant : {req}")',
+            'QMessageBox_lbl.setToolTip("Effacer toutes les données")',
+            'present_confirm_destroy_dialog(self, dev, "Suppression", "Toutes les données seront effacées", cb)',
+        ]
+        missed = [s for s in samples if not self._extract_hardcoded_french(s)]
+        self.assertEqual(missed, [], f"AST detector missed trapped sample(s): {missed}")
+        self.assertEqual(len(samples), 16)
+        # Ensure translated t(...) calls are NOT flagged
+        self.assertEqual(self._extract_hardcoded_french('Gtk.Label(label=t("ui_001"))'), [])
+
+    def test_untranslated_french_audit_ratchet(self):
+        """R2-8 Option B: honest AST measurement across bootforge_ui/, bootforge_win/, and engine/.
+
+        Prevents regressions while documenting the exact remaining hardcoded French strings
+        (principally f-strings, logs, and exceptions not yet routed through t()).
+        """
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[2]
+        counts: dict[str, int] = {}
+        for folder in ("bootforge_ui", "bootforge_win", "engine"):
+            total = 0
             for path in sorted((root / folder).rglob("*.py")):
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Call):
-                        fn = node.func
-                        fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
-                        if fname not in widget_funcs:
-                            continue
-                        for snode in list(node.args) + [kw.value for kw in node.keywords]:
-                            if isinstance(snode, ast.Constant) and isinstance(snode.value, str):
-                                val = snode.value.strip()
-                                if len(val) >= 3 and val not in allow_technical and fr_hint.search(val):
-                                    hits.append((str(path.relative_to(root)), node.lineno, fname, val))
-        self.assertEqual(hits, [], f"Untranslated hardcoded French UI literals found: {hits}")
+                if "tests" in path.parts or path.name in ("i18n.py", "catalog.py"):
+                    continue
+                total += len(self._extract_hardcoded_french(path.read_text(encoding="utf-8"), filename=str(path)))
+            counts[folder] = total
+
+        # Exact Round 2 ratchet ceilings (measured on 2026-12-23; update downward when extracting more keys)
+        ceilings = {"bootforge_ui": 53, "bootforge_win": 43, "engine": 205}
+        for folder, ceiling in ceilings.items():
+            self.assertLessEqual(
+                counts[folder],
+                ceiling,
+                f"New untranslated French strings added in {folder}/ ({counts[folder]} > ceiling {ceiling})",
+            )
 
 
 if __name__ == "__main__":
