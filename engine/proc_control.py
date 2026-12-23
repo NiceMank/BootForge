@@ -1,4 +1,4 @@
-"""Cross-platform child process registry, group termination, and cancel-file helpers."""
+"""Cross-platform child process registry, group termination, Windows Job Objects, and cancel-file helpers."""
 
 from __future__ import annotations
 
@@ -19,60 +19,241 @@ def popen_new_group_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
+# ---------------------------------------------------------------------------
+# Best-effort Windows Job Object helpers (KILL_ON_JOB_CLOSE)
+# ---------------------------------------------------------------------------
+def create_kill_on_close_job() -> Optional[int]:
+    """Create a Windows Job Object configured to kill all assigned children on close/terminate.
+
+    Returns an integer handle on Windows, or None on POSIX / if disallowed by OS policy.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+
+        class _IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(
+            wintypes.HANDLE(job),
+            JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            kernel32.CloseHandle(wintypes.HANDLE(job))
+            return None
+        return int(job)
+    except Exception:
+        return None
+
+
+def assign_process_to_job(job_handle: Optional[int], proc_or_handle: Any) -> bool:
+    """Assign a subprocess.Popen or raw Win32 process handle to a Job Object."""
+    if os.name != "nt" or not job_handle:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        if isinstance(proc_or_handle, int):
+            hproc = proc_or_handle
+        else:
+            raw_h = getattr(proc_or_handle, "_handle", None)
+            if raw_h is None:
+                return False
+            hproc = int(raw_h)
+        return bool(kernel32.AssignProcessToJobObject(wintypes.HANDLE(job_handle), wintypes.HANDLE(hproc)))
+    except Exception:
+        return False
+
+
+def terminate_job(job_handle: Optional[int], exit_code: int = 143) -> bool:
+    """Terminate all processes inside a Windows Job Object."""
+    if os.name != "nt" or not job_handle:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        return bool(ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(job_handle), int(exit_code)))
+    except Exception:
+        return False
+
+
+def close_win_handle(handle: Optional[int]) -> None:
+    if os.name != "nt" or not handle:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Process-group termination (POSIX verifies whole process group is empty)
+# ---------------------------------------------------------------------------
+def _pgroup_alive(pgid: int) -> bool:
+    """Return True if any live process remains in POSIX process group pgid."""
+    if os.name != "posix" or pgid <= 0:
+        return False
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _resolve_safe_pgid(proc: subprocess.Popen[Any], explicit_pgid: Optional[int] = None) -> Optional[int]:
+    """Resolve child process group ID if and only if distinct from our own process group."""
+    if os.name != "posix":
+        return None
+    try:
+        own_pgid = os.getpgid(0)
+    except OSError:
+        return None
+    pgid: Optional[int] = explicit_pgid
+    if pgid is None:
+        try:
+            pgid = os.getpgid(proc.pid)
+        except (ProcessLookupError, OSError):
+            # Leader may already have exited while grandchildren remain in group == proc.pid
+            # (valid when spawned with start_new_session=True).
+            pgid = proc.pid
+    if pgid is None or pgid <= 0 or pgid == own_pgid:
+        return None
+    return pgid
+
+
 def terminate_process_tree(
     proc: subprocess.Popen[Any],
     grace_sec: float = 2.0,
     kill_wait_sec: float = 2.0,
+    *,
+    pgid: Optional[int] = None,
+    job_handle: Optional[int] = None,
 ) -> bool:
-    """Terminate a process (and its group on POSIX), wait boundedly, escalate to kill.
+    """Terminate a process AND its entire group (POSIX) or Job Object (Windows), wait boundedly, escalate to kill.
 
-    Returns True when the process is confirmed terminated, False if still alive.
+    On POSIX, returns True ONLY when the leader is reaped AND no member remains in the process group.
     """
-    if proc.poll() is not None:
+    safe_pgid = _resolve_safe_pgid(proc, explicit_pgid=pgid)
+
+    def _is_group_done() -> bool:
+        leader_done = proc.poll() is not None
+        if os.name == "posix" and safe_pgid is not None:
+            return leader_done and not _pgroup_alive(safe_pgid)
+        return leader_done
+
+    if _is_group_done():
         return True
 
     def _signal_posix(sig: int) -> None:
-        if os.name == "posix":
+        if os.name == "posix" and safe_pgid is not None:
             try:
-                pgid = os.getpgid(proc.pid)
-                os.killpg(pgid, sig)
-                return
-            except (ProcessLookupError, PermissionError, OSError):
+                os.killpg(safe_pgid, sig)
+            except (ProcessLookupError, OSError):
                 pass
-        if sig == signal.SIGTERM:
-            proc.terminate()
-        else:
-            proc.kill()
+        if proc.poll() is None:
+            try:
+                if sig == signal.SIGTERM:
+                    proc.terminate()
+                else:
+                    proc.kill()
+            except OSError:
+                pass
 
     try:
         if os.name == "posix":
             _signal_posix(signal.SIGTERM)
         else:
-            proc.terminate()
+            if job_handle:
+                terminate_job(job_handle, 143)
+            if proc.poll() is None:
+                proc.terminate()
     except OSError:
-        if proc.poll() is not None:
+        if _is_group_done():
             return True
 
     deadline = time.monotonic() + max(0.05, grace_sec)
     while time.monotonic() < deadline:
-        if proc.poll() is not None:
+        if _is_group_done():
             return True
         time.sleep(0.025)
 
-    # Still alive after grace period: escalate to forced kill
+    # Still alive (leader or any descendant in group): escalate to forced kill
     try:
         if os.name == "posix":
             _signal_posix(signal.SIGKILL)
         else:
-            proc.kill()
+            if job_handle:
+                terminate_job(job_handle, 137)
+            if proc.poll() is None:
+                proc.kill()
     except OSError:
         pass
 
-    try:
-        proc.wait(timeout=max(0.1, kill_wait_sec))
-    except subprocess.TimeoutExpired:
-        return proc.poll() is not None
-    return proc.poll() is not None
+    kill_deadline = time.monotonic() + max(0.1, kill_wait_sec)
+    while time.monotonic() < kill_deadline:
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=0.05)
+            except subprocess.TimeoutExpired:
+                pass
+        if _is_group_done():
+            return True
+        time.sleep(0.025)
+
+    return _is_group_done()
 
 
 class CancelChannel:
@@ -143,10 +324,27 @@ class ProcessRegistry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._procs: List[subprocess.Popen[Any]] = []
+        self._pgids: Dict[int, Optional[int]] = {}
+        self._jobs: Dict[int, Optional[int]] = {}
         self._cancelled = threading.Event()
 
-    def reset(self) -> None:
-        self._cancelled.clear()
+    def reset(self, *, force: bool = False) -> None:
+        """Clear cancel flag only when no live registered processes remain (unless force=True)."""
+        with self._lock:
+            alive: List[subprocess.Popen[Any]] = []
+            for p in self._procs:
+                pg = self._pgids.get(id(p))
+                if p.poll() is None or (os.name == "posix" and pg is not None and _pgroup_alive(pg)):
+                    alive.append(p)
+            self._procs = alive
+            if alive and not force:
+                raise RuntimeError(
+                    f"Impossible de réinitialiser le registre : {len(alive)} processus enfant(s) encore actif(s)."
+                )
+            if not alive:
+                self._pgids.clear()
+                self._jobs.clear()
+            self._cancelled.clear()
 
     def request_cancel(self) -> None:
         self._cancelled.set()
@@ -154,17 +352,31 @@ class ProcessRegistry:
     def is_cancelled(self) -> bool:
         return self._cancelled.is_set()
 
-    def register(self, proc: subprocess.Popen[Any]) -> None:
+    def register(
+        self,
+        proc: subprocess.Popen[Any],
+        *,
+        pgid: Optional[int] = None,
+        job_handle: Optional[int] = None,
+    ) -> None:
+        resolved_pg = _resolve_safe_pgid(proc, explicit_pgid=pgid)
         with self._lock:
             self._procs.append(proc)
+            self._pgids[id(proc)] = resolved_pg
+            if job_handle is not None:
+                self._jobs[id(proc)] = job_handle
             already_cancelled = self._cancelled.is_set()
         if already_cancelled:
-            terminate_process_tree(proc, grace_sec=1.0)
+            terminate_process_tree(proc, grace_sec=1.0, pgid=resolved_pg, job_handle=job_handle)
 
     def unregister(self, proc: subprocess.Popen[Any]) -> None:
         with self._lock:
             if proc in self._procs:
                 self._procs.remove(proc)
+            self._pgids.pop(id(proc), None)
+            jh = self._jobs.pop(id(proc), None)
+        if jh:
+            close_win_handle(jh)
 
     def active_processes(self) -> List[subprocess.Popen[Any]]:
         with self._lock:
@@ -173,10 +385,13 @@ class ProcessRegistry:
     def terminate_all(self, grace_sec: float = 1.5, kill_wait_sec: float = 2.0) -> bool:
         self._cancelled.set()
         with self._lock:
-            procs = list(self._procs)
+            entries = [
+                (p, self._pgids.get(id(p)), self._jobs.get(id(p)))
+                for p in self._procs
+            ]
         all_dead = True
-        for p in procs:
-            if not terminate_process_tree(p, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec):
+        for p, pg, jh in entries:
+            if not terminate_process_tree(p, grace_sec=grace_sec, kill_wait_sec=kill_wait_sec, pgid=pg, job_handle=jh):
                 all_dead = False
         return all_dead
 
@@ -193,8 +408,10 @@ class ProcessRegistry:
         encoding: Optional[str] = None,
         errors: Optional[str] = None,
         grace_sec: float = 1.5,
+        timeout: Optional[float] = None,
+        orphan_pipe_grace_sec: float = 0.2,
     ) -> subprocess.CompletedProcess[Any]:
-        """Run a subprocess in its own process group, tracked for cancellation/SIGTERM."""
+        """Run a subprocess in its own process group, tracked for cancellation/SIGTERM, with bounded pipe draining."""
         if self._cancelled.is_set():
             raise InterruptedError("Opération annulée avant le lancement de la commande.")
 
@@ -216,24 +433,108 @@ class ProcessRegistry:
             kwargs["stdout"] = subprocess.PIPE
             kwargs["stderr"] = subprocess.PIPE
 
+        job_handle = create_kill_on_close_job()
         proc = subprocess.Popen(cmd, **kwargs)
-        self.register(proc)
+        if job_handle is not None:
+            assign_process_to_job(job_handle, proc)
+        safe_pgid = _resolve_safe_pgid(proc, explicit_pgid=proc.pid if os.name == "posix" else None)
+        self.register(proc, pgid=safe_pgid, job_handle=job_handle)
+
+        stdout_chunks: List[Any] = []
+        stderr_chunks: List[Any] = []
+        readers: List[threading.Thread] = []
+
+        def _drain_stream(stream: Any, bucket: List[Any]) -> None:
+            try:
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    bucket.append(chunk)
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
         try:
+            if capture_output:
+                if proc.stdout is not None:
+                    t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+                    t_out.start()
+                    readers.append(t_out)
+                if proc.stderr is not None:
+                    t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+                    t_err.start()
+                    readers.append(t_err)
+
+            if stdin_data is not None and proc.stdin is not None:
+                try:
+                    proc.stdin.write(stdin_data)
+                    proc.stdin.flush()
+                except (OSError, BrokenPipeError):
+                    pass
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+
+            deadline = (time.monotonic() + timeout) if timeout is not None else None
+            while proc.poll() is None:
+                if self._cancelled.is_set():
+                    terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
+                    raise InterruptedError("Opération annulée pendant l'exécution de la commande.")
+                if deadline is not None and time.monotonic() >= deadline:
+                    terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
+                    raise subprocess.TimeoutExpired(cmd, timeout or 0)
+                time.sleep(0.05)
+
             if self._cancelled.is_set():
-                terminate_process_tree(proc, grace_sec=grace_sec)
+                terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
                 raise InterruptedError("Opération annulée pendant l'exécution de la commande.")
-            stdout, stderr = proc.communicate(input=stdin_data)
-            if self._cancelled.is_set():
-                raise InterruptedError("Opération annulée pendant l'exécution de la commande.")
+
+            # Bounded wait for stdout/stderr readers so orphan grandchildren holding pipes cannot hang us
+            drain_deadline = time.monotonic() + max(0.05, orphan_pipe_grace_sec)
+            for rt in readers:
+                rem = max(0.01, drain_deadline - time.monotonic())
+                rt.join(timeout=rem)
+
+            if any(rt.is_alive() for rt in readers) or (os.name == "posix" and safe_pgid is not None and _pgroup_alive(safe_pgid)):
+                terminate_process_tree(proc, grace_sec=min(grace_sec, 0.25), kill_wait_sec=1.0, pgid=safe_pgid, job_handle=job_handle)
+                for rt in readers:
+                    rt.join(timeout=0.2)
+                for st in (proc.stdout, proc.stderr):
+                    if st is not None:
+                        try:
+                            st.close()
+                        except OSError:
+                            pass
         except BaseException:
-            terminate_process_tree(proc, grace_sec=grace_sec)
+            terminate_process_tree(proc, grace_sec=grace_sec, pgid=safe_pgid, job_handle=job_handle)
+            for st in (proc.stdin, proc.stdout, proc.stderr):
+                if st is not None:
+                    try:
+                        st.close()
+                    except OSError:
+                        pass
             raise
         finally:
             self.unregister(proc)
 
-        res = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        if capture_output:
+            joiner: Any = "" if text else b""
+            stdout_val: Any = joiner.join(stdout_chunks)
+            stderr_val: Any = joiner.join(stderr_chunks)
+        else:
+            stdout_val = None
+            stderr_val = None
+
+        res = subprocess.CompletedProcess(cmd, proc.returncode, stdout_val, stderr_val)
         if check and res.returncode != 0:
-            raise subprocess.CalledProcessError(res.returncode, cmd, output=stdout, stderr=stderr)
+            raise subprocess.CalledProcessError(res.returncode, cmd, output=stdout_val, stderr=stderr_val)
         return res
 
 

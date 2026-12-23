@@ -68,7 +68,49 @@ _ACTIVE_CANCEL_FILE: Optional[str] = None
 _CANCEL_STOP_WATCH = threading.Event()
 
 
+_STOP_SIGNAL_NUM = 0
+_STOP_WAKE_R: Optional[int] = None
+_STOP_WAKE_W: Optional[int] = None
+_STOP_REAPER_STARTED = False
+
+
+def _ensure_stop_reaper() -> None:
+    global _STOP_WAKE_R, _STOP_WAKE_W, _STOP_REAPER_STARTED
+    if _STOP_REAPER_STARTED or os.name != "posix":
+        return
+    try:
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        os.set_blocking(w_fd, False)
+        _STOP_WAKE_R, _STOP_WAKE_W = r_fd, w_fd
+    except OSError:
+        return
+
+    def _reap_on_stop() -> None:
+        import select
+
+        assert _STOP_WAKE_R is not None
+        while True:
+            try:
+                select.select([_STOP_WAKE_R], [], [], 1.0)
+                if _STOP_SIGNAL_NUM:
+                    try:
+                        os.read(_STOP_WAKE_R, 64)
+                    except OSError:
+                        pass
+                    _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+                    return
+            except OSError:
+                return
+
+    threading.Thread(target=_reap_on_stop, daemon=True, name="bootforge-stop-reaper").start()
+    _STOP_REAPER_STARTED = True
+
+
 def _is_job_cancelled() -> bool:
+    if _STOP_SIGNAL_NUM:
+        _PROC_REGISTRY.request_cancel()
+        return True
     if _PROC_REGISTRY.is_cancelled():
         return True
     if _ACTIVE_CANCEL_FILE and is_cancel_file_triggered(_ACTIVE_CANCEL_FILE):
@@ -83,7 +125,14 @@ def _check_cancelled() -> None:
 
 
 def _handle_stop_signal(signum: int, _frame: Any) -> None:
-    _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+    """Async-signal-safe handler: NO locks, NO sleeps, NO subprocess calls."""
+    global _STOP_SIGNAL_NUM
+    _STOP_SIGNAL_NUM = int(signum)
+    if _STOP_WAKE_W is not None:
+        try:
+            os.write(_STOP_WAKE_W, b"1")
+        except OSError:
+            pass
     code = 130 if signum == getattr(signal, "SIGINT", 2) else 143
     raise SystemExit(code)
 
@@ -93,6 +142,7 @@ def _forward_sigterm(signum: int, frame: Any) -> None:
 
 
 def _start_cancel_watcher(cancel_file: Optional[str]) -> Optional[threading.Thread]:
+    _ensure_stop_reaper()
     global _ACTIVE_CANCEL_FILE
     _ACTIVE_CANCEL_FILE = cancel_file or None
     _CANCEL_STOP_WATCH.clear()

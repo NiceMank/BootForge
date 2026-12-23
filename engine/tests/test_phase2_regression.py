@@ -449,10 +449,10 @@ class Phase2RegressionTests(unittest.TestCase):
                 win_backend._run_diskpart(["list disk"], lambda *a: None)
 
         # 2. _run_powershell_json non-zero exit & bad JSON
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["powershell"], 1, "", "PS error")):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", return_value=subprocess.CompletedProcess(["powershell"], 1, "", "PS error")):
             with self.assertRaises(RuntimeError):
                 win_backend._run_powershell_json("Get-Disk")
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["powershell"], 0, "{not-json", "")):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", return_value=subprocess.CompletedProcess(["powershell"], 0, "{not-json", "")):
             with self.assertRaises(json.JSONDecodeError):
                 win_backend._run_powershell_json("Get-Disk")
 

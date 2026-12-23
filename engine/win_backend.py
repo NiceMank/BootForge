@@ -64,10 +64,12 @@ def is_windows_admin() -> bool:
 
 
 def _run_powershell_json(ps_script: str, timeout: int = 15, extra_env: Optional[Dict[str, str]] = None) -> Any:
+    from engine.proc_control import get_global_registry
+
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    proc = subprocess.run(
+    proc = get_global_registry().run_managed(
         [
             "powershell",
             "-NoProfile",
@@ -393,22 +395,28 @@ if (-not $vol) { throw "Aucun lecteur monté pour l'image ISO." }
 
 
 def _dismount_iso(iso_path: str) -> None:
+    from engine.proc_control import get_global_registry
+
     env = os.environ.copy()
     env["BF_ISO_PATH"] = iso_path
-    subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "Dismount-DiskImage -LiteralPath $env:BF_ISO_PATH -ErrorAction SilentlyContinue | Out-Null",
-        ],
-        env=env,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        get_global_registry().run_managed(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "Dismount-DiskImage -LiteralPath $env:BF_ISO_PATH -ErrorAction SilentlyContinue | Out-Null",
+            ],
+            env=env,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        pass
 
 
 def build_diskpart_flash_script(

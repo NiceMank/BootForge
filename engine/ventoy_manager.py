@@ -426,11 +426,11 @@ def create_persistence_dat_image(
             os.sync()
         finally:
             try:
-                um = subprocess.run(["umount", tmp_mnt], check=False)
+                um = reg.run_managed(["umount", tmp_mnt], check=False, timeout=15)
                 if um.returncode == 0:
                     try:
                         os.rmdir(tmp_mnt)
                     except OSError:
                         pass
-            except OSError:
+            except (OSError, subprocess.SubprocessError, InterruptedError):
                 pass

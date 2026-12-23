@@ -77,10 +77,13 @@ def read_ventoy_state_on_device(device_path: str) -> Dict[str, Any]:
     if not mount_point:
         if not PARTITION_RE.match(part_path):
             raise RuntimeError(f"Chemin de partition invalide : {part_path}")
-        proc = subprocess.run(
+        from engine.proc_control import get_global_registry
+
+        proc = get_global_registry().run_managed(
             ["udisksctl", "mount", "-b", part_path],
             capture_output=True,
             text=True,
+            timeout=15,
             check=False,
         )
         if proc.returncode != 0:
