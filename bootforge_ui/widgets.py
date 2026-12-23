@@ -616,6 +616,7 @@ def present_confirm_destroy_dialog(
 
     grp = Adw.PreferencesGroup()
     serial_txt = str(device.get("serial") or "").strip()
+    has_serial = bool(serial_txt)
     serial_part = f" · S/N {serial_txt}" if serial_txt else " · (S/N absent)"
     dev_sub = (
         f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))}){serial_part}"
@@ -625,6 +626,17 @@ def present_confirm_destroy_dialog(
     grp.add(Adw.ActionRow(use_markup=False, title=t("dialog_confirm_action_lbl", action="").replace(" : <b></b>", "").replace("<b>", "").replace("</b>", ""), subtitle=operation_label))
     grp.add(Adw.ActionRow(use_markup=False, title=t("app_device_label").rstrip(" :"), subtitle=dev_sub))
     content.append(grp)
+
+    empty_sn_chk: Optional[Gtk.CheckButton] = None
+    if not has_serial:
+        sn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sn_warn = Gtk.Label(label=t("dialog_empty_serial_warn"), xalign=0, wrap=True)
+        sn_warn.add_css_class("warning")
+        sn_box.append(sn_warn)
+        empty_sn_chk = Gtk.CheckButton(label=t("dialog_empty_serial_ack"))
+        empty_sn_chk.set_active(False)
+        sn_box.append(empty_sn_chk)
+        content.append(sn_box)
 
     confirm_word = t("dialog_confirm_word")
     prompt_txt = t("dialog_confirm_prompt_msg", word=confirm_word).replace("<b>", "").replace("</b>", "")
@@ -643,10 +655,20 @@ def present_confirm_destroy_dialog(
     confirm_btn.add_css_class("destructive-action")
     confirm_btn.set_sensitive(False)
 
-    entry.connect("changed", lambda e: confirm_btn.set_sensitive(e.get_text().strip().upper() in ("EFFACER", "ERASE")))
+    def _can_confirm() -> bool:
+        word_ok = entry.get_text().strip().upper() in ("EFFACER", "ERASE")
+        sn_ok = has_serial or (empty_sn_chk is not None and empty_sn_chk.get_active())
+        return word_ok and sn_ok
+
+    def _sync_confirm(*_args: Any) -> None:
+        confirm_btn.set_sensitive(_can_confirm())
+
+    entry.connect("changed", _sync_confirm)
+    if empty_sn_chk is not None:
+        empty_sn_chk.connect("toggled", _sync_confirm)
 
     def _accept(*_args: Any) -> None:
-        if entry.get_text().strip().upper() in ("EFFACER", "ERASE"):
+        if _can_confirm():
             dialog.close()
             on_confirmed()
 
@@ -669,6 +691,8 @@ def present_confirm_remove_isos_dialog(
     on_confirmed: Callable[[], None],
 ) -> None:
     """Explicit confirmation dialog listing every ISO file that will be deleted from the target drive."""
+    serial_txt = str(device.get("serial") or "").strip()
+    has_serial = bool(serial_txt)
     dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')})"
     files_txt = "\n".join(f"• {p}" for p in removed_paths)
     dlg = Adw.AlertDialog(
@@ -681,8 +705,52 @@ def present_confirm_remove_isos_dialog(
     dlg.set_default_response("cancel")
     dlg.set_close_response("cancel")
 
+    empty_sn_chk: Optional[Gtk.CheckButton] = None
+    if not has_serial:
+        sn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sn_warn = Gtk.Label(label=t("dialog_empty_serial_warn"), xalign=0, wrap=True)
+        sn_warn.add_css_class("warning")
+        sn_box.append(sn_warn)
+        empty_sn_chk = Gtk.CheckButton(label=t("dialog_empty_serial_ack"))
+        empty_sn_chk.set_active(False)
+        sn_box.append(empty_sn_chk)
+        dlg.set_extra_child(sn_box)
+        dlg.set_response_enabled("remove", False)
+        empty_sn_chk.connect("toggled", lambda chk: dlg.set_response_enabled("remove", chk.get_active()))
+
     def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
-        if resp == "remove":
+        if resp == "remove" and (has_serial or (empty_sn_chk is not None and empty_sn_chk.get_active())):
+            on_confirmed()
+
+    dlg.connect("response", _on_resp)
+    dlg.present(parent)
+
+
+def present_confirm_empty_serial_dialog(
+    parent: Gtk.Widget,
+    device: Dict[str, Any],
+    on_confirmed: Callable[[], None],
+) -> None:
+    """Explicit confirmation dialog when a USB drive has no hardware serial number."""
+    dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+    dlg = Adw.AlertDialog(
+        heading=t("dialog_empty_serial_title"),
+        body=f"{dev_label}\n\n{t('dialog_empty_serial_warn')}",
+    )
+    dlg.add_response("cancel", t("dialog_confirm_btn_cancel"))
+    dlg.add_response("confirm", t("dialog_empty_serial_btn"))
+    dlg.set_response_appearance("confirm", Adw.ResponseAppearance.DESTRUCTIVE)
+    dlg.set_default_response("cancel")
+    dlg.set_close_response("cancel")
+
+    empty_sn_chk = Gtk.CheckButton(label=t("dialog_empty_serial_ack"))
+    empty_sn_chk.set_active(False)
+    dlg.set_extra_child(empty_sn_chk)
+    dlg.set_response_enabled("confirm", False)
+    empty_sn_chk.connect("toggled", lambda chk: dlg.set_response_enabled("confirm", chk.get_active()))
+
+    def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
+        if resp == "confirm" and empty_sn_chk.get_active():
             on_confirmed()
 
     dlg.connect("response", _on_resp)

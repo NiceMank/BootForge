@@ -354,8 +354,11 @@ class ToolboxWinView(QWidget):
             return
 
         expected = self._txt_expected_hash.text().strip()
+        if not self._ctrl.run_hash_check(path, expected):
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
         self._lbl_hash_result.setText("Calcul en cours...")
-        self._ctrl.run_hash_check(path, expected)
 
     def _on_hash_done(self, res: Any, err: str) -> None:
         if err or not res:
@@ -385,8 +388,9 @@ class ToolboxWinView(QWidget):
         dev = self._get_device()
         if not dev:
             return
-        self._lbl_bench_result.setText("Mesure en cours...")
-        self._on_start_job({"action": "usb_benchmark", "device": dev["path"]}, False)
+        started = self._on_start_job({"action": "usb_benchmark", "device": dev["path"]}, False)
+        if started is not False:
+            self._lbl_bench_result.setText("Mesure en cours...")
 
     def _confirm_and_start_toolbox(
         self,
@@ -398,12 +402,13 @@ class ToolboxWinView(QWidget):
         from engine.disk_utils import build_device_identity, verify_device_identity
 
         expected_id = build_device_identity(dev)
-        allow_empty_sn = not bool(expected_id.get("serial"))
         job["expected_device_identity"] = expected_id
-        job["allow_empty_serial"] = allow_empty_sn
+        job["allow_empty_serial"] = False
 
         def _launch() -> None:
             cur_dev = self._get_device()
+            allow_empty_sn = not bool(expected_id.get("serial"))
+            job["allow_empty_serial"] = allow_empty_sn
             try:
                 if not cur_dev:
                     raise RuntimeError("Périphérique cible introuvable.")
@@ -437,7 +442,7 @@ class ToolboxWinView(QWidget):
             "device": dev["path"],
             "destructive": destructive,
             "expected_device_identity": expected_id,
-            "allow_empty_serial": not bool(expected_id.get("serial")),
+            "allow_empty_serial": False,
         }
 
         if destructive:
@@ -466,7 +471,7 @@ class ToolboxWinView(QWidget):
                     "output_path": fn,
                     "compress_gz": fn.lower().endswith(".gz"),
                     "expected_device_identity": expected_id,
-                    "allow_empty_serial": not bool(expected_id.get("serial")),
+                    "allow_empty_serial": False,
                 },
                 False,
             )

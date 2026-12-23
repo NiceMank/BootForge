@@ -310,9 +310,12 @@ class CatalogWinView(QWidget):
             self._on_toast(t("app_job_busy"))
             return
 
+        if not self._ctrl.run_catalog_download(item, self._dest_dir):
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
         self._on_log("info", f"Téléchargement officiel : {item.get('name')} ({item.get('url')})")
         self.sync_sensitivity()
-        self._ctrl.run_catalog_download(item, self._dest_dir)
 
     def _on_download_done(self, ok: bool, path_or_err: str) -> None:
         self.sync_sensitivity()

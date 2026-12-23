@@ -643,10 +643,15 @@ class BootForgeMainWindow(QMainWindow):
         self._view_ventoy.on_device_changed()
         self._view_toolbox.sync_sensitivity()
 
-    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> None:
+    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> bool:
         if self._task_ctrl.is_busy():
             self.show_toast(t("app_job_busy"))
-            return
+            return False
+
+        started = self._task_ctrl.run_engine_job(job, dry_run)
+        if not started:
+            self.show_toast(t("app_job_busy"))
+            return False
 
         self._progress_bar.setVisible(True)
         self._lbl_pct.setVisible(True)
@@ -656,8 +661,7 @@ class BootForgeMainWindow(QMainWindow):
         self._lbl_status_msg.setText(t("ui_104"))
         self._btn_cancel.setEnabled(True)
         self._btn_cancel.setVisible(True)
-
-        self._task_ctrl.run_engine_job(job, dry_run)
+        return True
 
     def _cancel_job(self) -> None:
         self._task_ctrl.cancel()

@@ -821,7 +821,7 @@ class DirectFlashView(Gtk.Box):
         expected_id = build_device_identity(dev)
         job = self._build_job()
         job["expected_device_identity"] = expected_id
-        job["allow_empty_serial"] = not bool(expected_id.get("serial"))
+        job["allow_empty_serial"] = False
         if dry_run:
             self._on_start_job(job, True)
             return
@@ -831,8 +831,10 @@ class DirectFlashView(Gtk.Box):
             if not cur_dev:
                 self._on_toast(t("device_swapped_error"))
                 return
+            allow_empty_sn = not bool(expected_id.get("serial"))
+            job["allow_empty_serial"] = allow_empty_sn
             try:
-                verify_device_identity(cur_dev, expected_id)
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
             except Exception:
                 self._on_toast(t("device_swapped_error"))
                 return

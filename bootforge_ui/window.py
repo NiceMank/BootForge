@@ -787,30 +787,16 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self.refresh_devices(silent=True)
         self._sync_all_views()
 
-    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> None:
+    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> bool:
         if self._proc.is_busy():
             self.show_toast(t("app_job_busy"))
-            return
+            return False
 
-        self._progress_bar.set_visible(True)
-        self._pct_lbl.set_visible(True)
-        self._progress_bar.set_fraction(0.02)
-        self._pct_lbl.set_label("2 %")
-        self._set_status_badge(
-            t("status_badge_sim") if dry_run else t("status_badge_running"),
-            "bf-pill-warn" if dry_run else "bf-pill-cyan",
-            show_pill=(not self._simple_mode),
-        )
-        self._status_msg.set_label(
-            "Vérification du plan..."
-            if dry_run
-            else ("Autorisation requise pour écrire sur la clé..." if self._simple_mode else f"Exécution ({job.get('action')})...")
-        )
-        self._btn_cancel.set_sensitive(True)
-        self._btn_cancel.set_visible(True)
-        self._sync_all_views()
+        done_fired = False
 
         def _done(ok: bool, exit_code: int) -> None:
+            nonlocal done_fired
+            done_fired = True
             self._btn_cancel.set_visible(False)
             self._speed_lbl.set_visible(False)
             if ok:
@@ -833,7 +819,31 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self.refresh_devices(silent=True)
             self._sync_all_views()
 
-        self._proc.run_engine_job(job, dry_run, self.handle_telemetry, _done)
+        started = self._proc.run_engine_job(job, dry_run, self.handle_telemetry, _done)
+        if not started:
+            self.show_toast(t("app_job_busy"))
+            self._sync_all_views()
+            return False
+
+        if not done_fired:
+            self._progress_bar.set_visible(True)
+            self._pct_lbl.set_visible(True)
+            self._progress_bar.set_fraction(0.02)
+            self._pct_lbl.set_label("2 %")
+            self._set_status_badge(
+                t("status_badge_sim") if dry_run else t("status_badge_running"),
+                "bf-pill-warn" if dry_run else "bf-pill-cyan",
+                show_pill=(not self._simple_mode),
+            )
+            self._status_msg.set_label(
+                "Vérification du plan..."
+                if dry_run
+                else ("Autorisation requise pour écrire sur la clé..." if self._simple_mode else f"Exécution ({job.get('action')})...")
+            )
+            self._btn_cancel.set_sensitive(True)
+            self._btn_cancel.set_visible(True)
+            self._sync_all_views()
+        return True
 
     def _cancel_active(self, *_args: Any) -> None:
         self._proc.cancel()

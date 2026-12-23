@@ -321,11 +321,11 @@ class CatalogView(Gtk.ScrolledWindow):
             self._on_toast(t("app_job_busy"))
             return
 
-        self._on_log("info", f"Téléchargement officiel : {item['url']}")
-        self._on_busy_change(True)
-        self.sync_sensitivity()
+        done_fired = False
 
         def _done(ok: bool, path_or_err: str) -> None:
+            nonlocal done_fired
+            done_fired = True
             self._on_busy_change(False)
             self.sync_sensitivity()
             if ok:
@@ -337,4 +337,12 @@ class CatalogView(Gtk.ScrolledWindow):
             else:
                 self._on_toast(t("catalog_dl_err_toast", err=path_or_err))
 
-        self._proc.run_catalog_download(item, self._dest_dir, self._on_telemetry, _done)
+        started = self._proc.run_catalog_download(item, self._dest_dir, self._on_telemetry, _done)
+        if not started:
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
+        self._on_log("info", f"Téléchargement officiel : {item['url']}")
+        if not done_fired:
+            self._on_busy_change(True)
+            self.sync_sensitivity()

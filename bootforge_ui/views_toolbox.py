@@ -356,11 +356,11 @@ class ToolboxView(Gtk.ScrolledWindow):
             return
 
         expected = self._expected_entry.get_text().strip()
-        self._on_log("info", f"Calcul des empreintes sur {fpath}...")
-        self._on_busy_change(True)
-        self.sync_sensitivity()
+        done_fired = False
 
         def _done(res: Optional[Dict[str, Any]], err: Optional[str]) -> None:
+            nonlocal done_fired
+            done_fired = True
             self._on_busy_change(False)
             self.sync_sensitivity()
             if err or not res:
@@ -397,7 +397,15 @@ class ToolboxView(Gtk.ScrolledWindow):
                 self._badge_hash.set_label(t("ui_028"))
                 self._badge_hash.add_css_class("bf-pill-ok")
 
-        self._proc.run_hash_check(fpath, expected, self._on_telemetry, _done)
+        started = self._proc.run_hash_check(fpath, expected, self._on_telemetry, _done)
+        if not started:
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
+        self._on_log("info", f"Calcul des empreintes sur {fpath}...")
+        if not done_fired:
+            self._on_busy_change(True)
+            self.sync_sensitivity()
 
     def _run_benchmark(self, *_args: Any) -> None:
         dev = self._get_device()
@@ -422,12 +430,13 @@ class ToolboxView(Gtk.ScrolledWindow):
         from engine.disk_utils import build_device_identity, verify_device_identity
 
         expected_id = build_device_identity(dev)
-        allow_empty_sn = not bool(expected_id.get("serial"))
         job["expected_device_identity"] = expected_id
-        job["allow_empty_serial"] = allow_empty_sn
+        job["allow_empty_serial"] = False
 
         def _launch() -> None:
             cur_dev = self._get_device()
+            allow_empty_sn = not bool(expected_id.get("serial"))
+            job["allow_empty_serial"] = allow_empty_sn
             try:
                 if not cur_dev:
                     raise RuntimeError("Périphérique cible introuvable.")
@@ -460,7 +469,7 @@ class ToolboxView(Gtk.ScrolledWindow):
             "device": dev["path"],
             "destructive": destructive,
             "expected_device_identity": expected_id,
-            "allow_empty_serial": not bool(expected_id.get("serial")),
+            "allow_empty_serial": False,
         }
         if destructive:
             self._confirm_and_start_toolbox(dev, job, t("ui_119"), t("ui_079"))
@@ -491,7 +500,7 @@ class ToolboxView(Gtk.ScrolledWindow):
                             "output_path": out_p,
                             "compress_gz": out_p.endswith(".gz"),
                             "expected_device_identity": expected_id,
-                            "allow_empty_serial": not bool(expected_id.get("serial")),
+                            "allow_empty_serial": False,
                         },
                         False,
                     )

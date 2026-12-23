@@ -1069,7 +1069,6 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
 
         vroot = Path(tmp_mnt)
         vdir = vroot / "ventoy"
-        vdir.mkdir(parents=True, exist_ok=True)
 
         # 0. Pre-validate all ISO sources, basename collisions, and net free space BEFORE any mutation
         persist_needed = sum(int(p.get("size_mb") or 2048) * 1024 * 1024 for p in new_persistences)
@@ -1082,6 +1081,13 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
             extra_needed_bytes=persist_needed,
             emit_log_fn=emit_log,
         )
+
+        # Late revalidation right before mutating the mounted Ventoy partition
+        if action == "ventoy_apply":
+            dev_info = validate_target_device(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+
+        vdir.mkdir(parents=True, exist_ok=True)
 
         # 1. Remove requested ISOs
         vroot_resolved = vroot.resolve()
@@ -1205,6 +1211,9 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
 
     elif action == "usb_badblocks":
         destructive = bool(job.get("destructive", False))
+        if destructive:
+            dev_info = validate_target_device(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
         _check_cancelled()
         emit_progress(5, "badblocks", f"Analyse de surface {'écriture/lecture' if destructive else 'lecture seule'} sur {device_path}...")
@@ -1280,6 +1289,8 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
             raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
         validate_paths_not_on_device(dev_info, image_path)
         _validate_raw_image_fits_device(image_path, dev_info.size_bytes)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
         emit_progress(5, "wipe", f"Effacement des signatures sur {device_path}...")
         run_cmd(["wipefs", "-a", device_path])

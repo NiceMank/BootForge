@@ -438,7 +438,7 @@ def verify_device_identity(
             )
         return
     actual = build_device_identity(device)
-    if not str(expected.get("serial") or "").strip() and not allow_empty_serial:
+    if require_identity and not str(expected.get("serial") or "").strip() and not allow_empty_serial:
         raise SafetyViolationError(
             "BLOCAGE SÉCURITÉ : numéro de série absent — impossible de confirmer l'identité matérielle sans validation explicite."
         )

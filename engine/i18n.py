@@ -1684,6 +1684,22 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "Opération annulée : la clé USB sélectionnée a changé depuis la confirmation.",
         "en": "Operation aborted: the selected USB drive changed after confirmation.",
     },
+    "dialog_empty_serial_title": {
+        "fr": "Numéro de série absent — échange indétectable",
+        "en": "Missing serial number — undetectable swap",
+    },
+    "dialog_empty_serial_warn": {
+        "fr": "Attention : cette clé USB n'expose aucun numéro de série matériel. Un échange avec une clé identique sur le même port sera indétectable avant écriture. Vérifiez physiquement la clé.",
+        "en": "Warning: this USB drive exposes no hardware serial number. Swapping for an identical drive on the same port will be undetectable before writing. Physically verify the drive.",
+    },
+    "dialog_empty_serial_ack": {
+        "fr": "Je confirme qu'il s'agit de la bonne clé et j'accepte le risque d'échange indétectable",
+        "en": "I confirm this is the intended drive and accept the undetectable swap risk",
+    },
+    "dialog_empty_serial_btn": {
+        "fr": "Confirmer et continuer",
+        "en": "Confirm and continue",
+    },
     "device_removed_notice": {
         "fr": "La clé USB sélectionnée a été débranchée. Choisissez un périphérique.",
         "en": "The selected USB drive was disconnected. Please choose a device.",

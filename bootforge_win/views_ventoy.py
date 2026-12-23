@@ -26,9 +26,14 @@ from PyQt6.QtWidgets import (
 )
 
 from bootforge_win.backend import AsyncHelper, read_ventoy_state_for_device
-from bootforge_win.dialogs import ConfirmDestroyDialog, JsonPreviewDialog
+from bootforge_win.dialogs import (
+    ConfirmDestroyDialog,
+    ConfirmEmptySerialDialog,
+    ConfirmRemoveIsosDialog,
+    JsonPreviewDialog,
+)
 from bootforge_win.theme import PartitionMapWidget, format_bytes
-from engine.disk_utils import plan_partition_layout, sanitize_volume_label
+from engine.disk_utils import build_device_identity, plan_partition_layout, sanitize_volume_label, verify_device_identity
 from engine.i18n import format_bytes_i18n, get_current_language, t
 from engine.ventoy_manager import build_ventoy_json
 
@@ -55,7 +60,7 @@ class MultiBootWinView(QWidget):
 
         self._simple_mode = True
         self._syncing = False
-        self._last_read_device = ""
+        self._last_read_device_id: Optional[Dict[str, Any]] = None
         self._scan_gen = 0
         self._entries: List[Dict[str, Any]] = []
         self._remove_relpaths: List[str] = []
@@ -353,17 +358,20 @@ class MultiBootWinView(QWidget):
 
     def on_device_changed(self) -> None:
         dev = self._get_device()
-        new_path = dev["path"] if dev else ""
-        path_changed = new_path != self._last_read_device
-        if path_changed:
+        new_id = build_device_identity(dev) if dev else None
+        dev_changed = new_id != self._last_read_device_id
+        if dev_changed:
             self._scan_gen += 1
-        self._on_device_changed_reset(preserve_mode=not path_changed)
+            self._entries = [e for e in self._entries if not e.get("on_usb")]
+            self._remove_relpaths.clear()
+            self._rebuild_queue_ui()
+        self._on_device_changed_reset(preserve_mode=not dev_changed)
         if dev and dev.get("ventoy_detected"):
-            if path_changed:
-                self._last_read_device = new_path
+            if dev_changed:
+                self._last_read_device_id = new_id
                 self._read_usb_state(notify=False)
         else:
-            self._last_read_device = ""
+            self._last_read_device_id = None
 
     def _on_device_changed_reset(self, preserve_mode: bool = False) -> None:
         dev = self._get_device()
@@ -466,7 +474,7 @@ class MultiBootWinView(QWidget):
 
         target_path = dev["path"]
         target_id = build_device_identity(dev)
-        self._last_read_device = target_path
+        self._last_read_device_id = target_id
         self._btn_read_usb.setEnabled(False)
         self._on_log("info", f"Lecture du contenu Ventoy sur {target_path}...")
 
@@ -668,13 +676,14 @@ class MultiBootWinView(QWidget):
             return
 
         expected_id = build_device_identity(dev)
+        has_serial = bool(expected_id.get("serial"))
         payload = self._collect_payload()
         scheme = "gpt" if self._cmb_scheme.currentIndex() == 0 else "mbr"
         job = {
             "action": self._action_mode,
             "device": dev["path"],
             "expected_device_identity": expected_id,
-            "allow_empty_serial": not bool(expected_id.get("serial")),
+            "allow_empty_serial": False,
             "scheme": scheme,
             "secure_boot": self._chk_sb.isChecked(),
             "reserve_mb": int(self._spin_reserve.value()),
@@ -691,8 +700,10 @@ class MultiBootWinView(QWidget):
             if not cur_dev:
                 self._on_toast(t("device_swapped_error"))
                 return
+            allow_empty_sn = not has_serial
+            job["allow_empty_serial"] = allow_empty_sn
             try:
-                verify_device_identity(cur_dev, expected_id)
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
             except Exception:
                 self._on_toast(t("device_swapped_error"))
                 return
@@ -710,18 +721,19 @@ class MultiBootWinView(QWidget):
             )
             dlg.exec()
         elif removed:
-            from PyQt6.QtWidgets import QMessageBox
-
-            dev_label = f"{dev.get('model', 'USB')} ({dev.get('path', '')})"
-            files_txt = "\n".join(f"• {p}" for p in removed)
-            ans = QMessageBox.warning(
-                self,
-                t("ventoy_confirm_remove_title"),
-                t("ventoy_confirm_remove_body", dev=dev_label, files=files_txt),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+            dlg = ConfirmRemoveIsosDialog(
+                device=dev,
+                removed_paths=removed,
+                on_confirmed=_confirm_and_start,
+                parent=self,
             )
-            if ans == QMessageBox.StandardButton.Yes:
-                _confirm_and_start()
+            dlg.exec()
+        elif not has_serial:
+            dlg = ConfirmEmptySerialDialog(
+                device=dev,
+                on_confirmed=_confirm_and_start,
+                parent=self,
+            )
+            dlg.exec()
         else:
             _confirm_and_start()

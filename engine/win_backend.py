@@ -1077,7 +1077,6 @@ def execute_win_ventoy(
 
     vroot = Path(f"{dl}:\\")
     vdir = vroot / "ventoy"
-    vdir.mkdir(parents=True, exist_ok=True)
 
     from engine.bootforge_engine import validate_and_plan_ventoy_isos
 
@@ -1089,6 +1088,13 @@ def execute_win_ventoy(
         free_bytes=free_bytes,
         emit_log_fn=emit_log,
     )
+
+    # Late revalidation right before mutating the Ventoy partition
+    if action == "ventoy_apply":
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+
+    vdir.mkdir(parents=True, exist_ok=True)
 
     from engine.proc_control import get_global_registry
 
@@ -1207,6 +1213,8 @@ def execute_win_toolbox(
         bad_count = 0
 
         if destructive:
+            dev_info, disk_num = validate_windows_target(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
             _run_diskpart([f"select disk {disk_num}", "clean", "exit"], emit_log)
             emit_log("warn", "Test destructif écriture+relecture (0xAA55) en cours sur la clé...")
             pattern_block = b"\xAA\x55" * (chunk // 2)
@@ -1290,6 +1298,8 @@ def execute_win_toolbox(
             raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
         validate_paths_not_on_device(dev_info, image_path)
         _validate_raw_image_fits_device_win(image_path, dev_info.size_bytes)
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(5, "wipe", f"Nettoyage de {dev_info.path} via diskpart...")
         _run_diskpart([f"select disk {disk_num}", "clean", "exit"], emit_log)
         total_size = os.path.getsize(image_path)
