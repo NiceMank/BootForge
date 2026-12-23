@@ -799,7 +799,13 @@ class UpdatesDialog(Adw.Dialog):
                 )
             GLib.idle_add(self._on_check_done, res)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.set_sensitive(True)
+            self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_check_done(self, res: UpdateCheckResult) -> None:
         self._busy_net = False
@@ -862,11 +868,18 @@ class UpdatesDialog(Adw.Dialog):
             GLib.idle_add(self._progress.set_fraction, frac)
 
         if self._controller is not None:
-            started = self._controller.run_update_install(
-                res,
-                progress_cb=_prog,
-                on_done=self._on_install_done,
-            )
+            try:
+                started = self._controller.run_update_install(
+                    res,
+                    progress_cb=_prog,
+                    on_done=self._on_install_done,
+                )
+            except Exception as exc:
+                self._busy_net = False
+                self._btn_check.set_sensitive(True)
+                self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
+                self._on_toast(str(exc))
+                return
             if not started:
                 self._busy_net = False
                 self._btn_check.set_sensitive(True)
@@ -881,7 +894,13 @@ class UpdatesDialog(Adw.Dialog):
             except Exception as exc:
                 GLib.idle_add(self._on_install_done, False, {}, str(exc))
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.set_sensitive(True)
+            self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_install_done(self, ok: bool, outcome: Dict[str, Any], err: str) -> None:
         self._busy_net = False

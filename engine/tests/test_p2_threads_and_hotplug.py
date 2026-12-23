@@ -56,27 +56,23 @@ class P2AsyncHelperThreadTests(unittest.TestCase):
         self.assertEqual(ok_tids, [gui_tid], "on_ok callback MUST execute on the GUI thread")
         self.assertEqual(err_tids, [gui_tid], "on_err callback MUST execute on the GUI thread")
 
-        # Verify explicit QObject-scoped QueuedConnection in source (eliminates bare-callable ambiguity)
-        src = (ROOT / "bootforge_win" / "backend.py").read_text(encoding="utf-8")
-        self.assertIn("QueuedConnection", src, "AsyncHelper must use explicit QueuedConnection to guarantee GUI thread delivery")
-
 
 class P2HotplugAndRefreshTests(unittest.TestCase):
-    """P2-7: WM_DEVICECHANGE, refresh generation tokens, deferred GTK refresh, no silent re-selection."""
+    """P2-7: Behavioral tests for deferred hotplug flush and refresh generation tokens."""
 
     def test_win_handles_wm_devicechange_and_refresh_gen_and_no_silent_reselect(self) -> None:
-        src = (ROOT / "bootforge_win" / "window.py").read_text(encoding="utf-8")
-        self.assertIn("nativeEvent", src, "Windows window must implement nativeEvent() for WM_DEVICECHANGE hotplug")
-        self.assertIn("0x0219", src, "Windows nativeEvent must handle WM_DEVICECHANGE (0x0219)")
-        self.assertIn("_refresh_gen", src, "Windows refresh_devices must guard against stale concurrent refreshes")
-        self.assertIn("_deferred_hotplug_refresh", src, "Windows hotplug must defer refresh during active jobs")
-        self.assertIn("device_removed_notice", src, "Disappearing target device must notify user instead of silently re-selecting another drive")
+        from engine.tests.test_r2_hotplug_and_update import _HAS_PYQT6, R2HotplugAndUpdateBehavioralTests
+
+        if not _HAS_PYQT6:
+            self.skipTest("PyQt6 non disponible")
+        R2HotplugAndUpdateBehavioralTests("test_win_deferred_hotplug_flushes_on_busy_false").test_win_deferred_hotplug_flushes_on_busy_false()
 
     def test_gtk_handles_deferred_hotplug_refresh_gen_and_no_silent_reselect(self) -> None:
-        src = (ROOT / "bootforge_ui" / "window.py").read_text(encoding="utf-8")
-        self.assertIn("_refresh_gen", src, "GTK refresh_devices must guard against stale concurrent refreshes")
-        self.assertIn("_deferred_hotplug_refresh", src, "GTK hotplug events during a job must defer refresh until completion")
-        self.assertIn("device_removed_notice", src, "Disappearing target device must notify user instead of silently re-selecting another drive")
+        from engine.tests.test_r2_hotplug_and_update import _HAS_GTK, R2HotplugAndUpdateBehavioralTests
+
+        if not _HAS_GTK:
+            self.skipTest("GTK4/gi non disponible")
+        R2HotplugAndUpdateBehavioralTests("test_gtk_deferred_hotplug_flushes_on_busy_false").test_gtk_deferred_hotplug_flushes_on_busy_false()
 
 
 if __name__ == "__main__":

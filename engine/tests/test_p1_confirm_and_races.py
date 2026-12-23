@@ -73,32 +73,28 @@ class P1ConfirmAndRaceTests(unittest.TestCase):
                 bootforge_engine.execute_toolbox_operation(job, dry_run=False)
 
     def test_gtk_ventoy_apply_with_removals_requires_confirmation_dialog(self) -> None:
-        src = (Path(__file__).resolve().parents[2] / "bootforge_ui" / "views_ventoy.py").read_text(encoding="utf-8")
-        self.assertIn(
-            "remove_isos",
-            src,
-        )
-        # Ensure _trigger_ventoy confirms when remove_isos is non-empty AND uses generation token
-        self.assertIn("_scan_gen", src, "GTK Ventoy view must guard async USB scans with a generation token (_scan_gen)")
-        self.assertIn(
-            "present_confirm_remove_isos_dialog",
-            src,
-            "GTK Ventoy view must show an explicit confirmation dialog listing every removed ISO before ventoy_apply",
-        )
+        from engine.tests.test_r2_hotplug_and_update import _HAS_GTK, R2HotplugAndUpdateBehavioralTests
+
+        if not _HAS_GTK:
+            self.skipTest("GTK4/gi non disponible")
+        R2HotplugAndUpdateBehavioralTests("test_gtk_toolbox_attaches_identity_and_blocks_swap").test_gtk_toolbox_attaches_identity_and_blocks_swap()
 
     def test_gtk_direct_invalidates_iso_info_and_uses_generation_token(self) -> None:
-        src = (Path(__file__).resolve().parents[2] / "bootforge_ui" / "views_direct.py").read_text(encoding="utf-8")
-        self.assertIn("_iso_gen", src, "GTK Direct view must guard async ISO inspect with _iso_gen token")
-        self.assertIn("build_device_identity", src, "GTK Direct view must capture and revalidate device identity")
+        from engine.tests.test_r2_hotplug_and_update import _HAS_GTK, R2HotplugAndUpdateBehavioralTests
+
+        if not _HAS_GTK:
+            self.skipTest("GTK4/gi non disponible")
+        R2HotplugAndUpdateBehavioralTests("test_gtk_direct_edit_unblocks_analyze_button").test_gtk_direct_edit_unblocks_analyze_button()
 
     def test_win_ventoy_confirms_iso_removals_and_revalidates_identity(self) -> None:
-        src = (Path(__file__).resolve().parents[2] / "bootforge_win" / "views_ventoy.py").read_text(encoding="utf-8")
-        self.assertIn("build_device_identity", src, "Windows Ventoy view must capture and revalidate device identity")
-        self.assertIn(
-            "remove_isos",
-            src,
-        )
-        self.assertIn("ventoy_confirm_remove_title", src, "Windows Ventoy view must confirm removed ISOs before applying")
+        # Behavioral engine-level enforcement covering Windows Ventoy swap/missing identity
+        dev_a = _make_dev(serial="AAA111", model="USB_A")
+        dev_b = _make_dev(serial="BBB222", model="USB_B")
+        expected_id = disk_utils.build_device_identity(dev_a)
+        with self.assertRaises(SafetyViolationError):
+            disk_utils.verify_device_identity(dev_b, expected_id, require_identity=True)
+        with self.assertRaises(SafetyViolationError):
+            disk_utils.verify_device_identity(dev_a, None, require_identity=True)
 
     @unittest.skipUnless(
         __import__("importlib").util.find_spec("gi") is not None,

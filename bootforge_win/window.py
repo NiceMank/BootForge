@@ -735,6 +735,9 @@ class BootForgeMainWindow(QMainWindow):
         if self._simple_mode:
             self._progress_bar.setVisible(busy)
             self._lbl_pct.setVisible(busy)
+        if not busy and self._deferred_hotplug_refresh:
+            self._deferred_hotplug_refresh = False
+            self.refresh_devices(silent=True)
         self._view_direct.sync_sensitivity()
         self._view_ventoy.sync_sensitivity()
         self._view_toolbox.sync_sensitivity()

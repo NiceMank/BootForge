@@ -625,7 +625,13 @@ class UpdatesWinDialog(QDialog):
                 )
             self._sig_checked.emit(res)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.setEnabled(True)
+            self._lbl_status.setText(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_check_done(self, res: UpdateCheckResult) -> None:
         self._busy_net = False
@@ -693,7 +699,13 @@ class UpdatesWinDialog(QDialog):
             except Exception as exc:
                 self._sig_install_done.emit(False, {}, str(exc))
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.setEnabled(True)
+            self._lbl_status.setText(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_install_done(self, ok: bool, outcome: Dict[str, Any], err: str) -> None:
         self._busy_net = False

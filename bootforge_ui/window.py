@@ -782,6 +782,9 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self._progress_bar.set_visible(busy)
             self._pct_lbl.set_visible(busy)
         self._status_badge.set_visible(busy and not self._simple_mode)
+        if not busy and self._deferred_hotplug_refresh:
+            self._deferred_hotplug_refresh = False
+            self.refresh_devices(silent=True)
         self._sync_all_views()
 
     def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> None:
