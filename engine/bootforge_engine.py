@@ -898,45 +898,21 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         if shutil.which("blockdev"):
             run_cmd(["blockdev", "--flushbufs", device_path], check=False)
         total = dev_info.size_bytes
-        copied = 0
-        t0 = time.monotonic()
-        last_emit = t0
-        chunk_size = 4 * 1024 * 1024
-        out_p = Path(output_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        tmp_p = out_p.parent / f".{out_p.name}.part"
-        try:
-            with open(device_path, "rb") as fin, open(tmp_p, "wb") as raw_fout:
-                fout_gz = gzip.GzipFile(fileobj=raw_fout, mode="wb", compresslevel=4) if compress else None
-                target_out: Any = fout_gz if fout_gz is not None else raw_fout
-                try:
-                    while True:
-                        buf = fin.read(chunk_size)
-                        if not buf:
-                            break
-                        target_out.write(buf)
-                        copied += len(buf)
-                        now = time.monotonic()
-                        if now - last_emit >= 0.25 or copied >= total:
-                            elapsed = max(now - t0, 0.001)
-                            speed = copied / elapsed
-                            pct = (copied / max(total, 1)) * 100.0
-                            emit_progress(
-                                pct,
-                                "backup",
-                                f"Sauvegarde : {copied / (1024**3):.2f} / {total / (1024**3):.2f} Go ({speed / (1024**2):.1f} Mo/s)",
-                                speed_bps=speed,
-                            )
-                            last_emit = now
-                finally:
-                    if fout_gz is not None:
-                        fout_gz.close()
-                raw_fout.flush()
-                os.fsync(raw_fout.fileno())
-            os.replace(tmp_p, out_p)
-        except BaseException:
-            tmp_p.unlink(missing_ok=True)
-            raise
+        from engine.proc_control import write_backup_stream_atomic
+
+        write_backup_stream_atomic(
+            device_path,
+            output_path,
+            total,
+            compress_gz=compress,
+            cancel_check=_is_job_cancelled,
+            progress_cb=lambda copied, tot, speed: emit_progress(
+                (copied / max(tot, 1)) * 100.0,
+                "backup",
+                f"Sauvegarde : {copied / (1024**3):.2f} / {tot / (1024**3):.2f} Go ({speed / (1024**2):.1f} Mo/s)",
+                speed_bps=speed,
+            ),
+        )
         emit_progress(100, "done", f"Sauvegarde image créée : {output_path}")
 
     elif action == "usb_restore_img":

@@ -242,3 +242,114 @@ _GLOBAL_REGISTRY = ProcessRegistry()
 
 def get_global_registry() -> ProcessRegistry:
     return _GLOBAL_REGISTRY
+
+
+def fsync_directory(dir_path: Any) -> None:
+    """Flush directory metadata (best-effort on platforms disallowing dir fsync)."""
+    if os.name != "posix":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        dfd = os.open(str(dir_path), flags)
+    except OSError:
+        return
+    try:
+        os.fsync(dfd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(dfd)
+        except OSError:
+            pass
+
+
+def write_backup_stream_atomic(
+    source_path: str,
+    output_path: str,
+    expected_total_bytes: int,
+    *,
+    compress_gz: bool = False,
+    cancel_check: Optional[Any] = None,
+    progress_cb: Optional[Any] = None,
+    chunk_size: int = 4 * 1024 * 1024,
+) -> int:
+    """Safely stream a block device backup into an exclusive 0o600 mkstemp file and atomically replace output.
+
+    Prevents symlink attacks (P1-2) and enforces free-space pre-check, copied==total check,
+    and file + parent-directory fsync before os.replace (P2-4).
+    """
+    import errno
+    import gzip
+    import shutil
+    from pathlib import Path
+
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    required_bytes = expected_total_bytes if not compress_gz else max(1, expected_total_bytes // 4)
+    if expected_total_bytes > 0:
+        free_bytes = shutil.disk_usage(out_p.parent).free
+        if free_bytes < required_bytes:
+            raise OSError(
+                errno.ENOSPC,
+                f"Espace disque insuffisant pour la sauvegarde ({required_bytes / (1024**3):.2f} Go requis, {free_bytes / (1024**3):.2f} Go disponibles).",
+                str(out_p),
+            )
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_p.name}.", suffix=".part", dir=str(out_p.parent))
+    tmp_p = Path(tmp_name)
+    try:
+        try:
+            os.chmod(tmp_p, 0o600)
+        except OSError:
+            pass
+
+        copied = 0
+        t0 = time.monotonic()
+        last_emit = t0
+        with open(source_path, "rb") as fin, os.fdopen(fd, "wb") as raw_fout:
+            fd = -1  # Ownership transferred to raw_fout
+            fout_gz = gzip.GzipFile(fileobj=raw_fout, mode="wb", compresslevel=4) if compress_gz else None
+            target_out: Any = fout_gz if fout_gz is not None else raw_fout
+            try:
+                while True:
+                    if cancel_check is not None and cancel_check():
+                        raise InterruptedError("Sauvegarde annulée par l'utilisateur.")
+                    buf = fin.read(chunk_size)
+                    if not buf:
+                        break
+                    target_out.write(buf)
+                    copied += len(buf)
+                    now = time.monotonic()
+                    if progress_cb is not None and (now - last_emit >= 0.25 or copied >= expected_total_bytes):
+                        elapsed = max(now - t0, 0.001)
+                        progress_cb(copied, expected_total_bytes, copied / elapsed)
+                        last_emit = now
+            finally:
+                if fout_gz is not None:
+                    fout_gz.close()
+            raw_fout.flush()
+            os.fsync(raw_fout.fileno())
+
+        if expected_total_bytes > 0 and copied != expected_total_bytes:
+            raise OSError(
+                errno.EIO,
+                f"Sauvegarde incomplète : {copied} octets lus sur {expected_total_bytes} attendus.",
+                str(out_p),
+            )
+
+        os.replace(tmp_p, out_p)
+        fsync_directory(out_p.parent)
+        return copied
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
