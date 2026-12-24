@@ -894,6 +894,22 @@ class BootForgeMainWindow(QMainWindow):
         dlg.exec()
 
     def closeEvent(self, event: Any) -> None:
+        if not self._allow_close_now and self._task_ctrl.is_untracked_elevated_active():
+            ans = QMessageBox.warning(
+                self,
+                t("close_untracked_uac_title"),
+                t("close_untracked_uac_body"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._task_ctrl.cancel()
+            self._allow_close_now = True
+            self._async_helper.wait_all(25000)
+            super().closeEvent(event)
+            return
         if not self._allow_close_now and self._task_ctrl.is_busy():
             ans = QMessageBox.warning(
                 self,

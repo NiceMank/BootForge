@@ -483,7 +483,14 @@ class ActiveProcessController:
             except Exception as exc:
                 err = str(exc)
             finally:
-                reg.reset(force=False)
+                try:
+                    reg.reset(force=False)
+                except Exception as reset_exc:
+                    if ok:
+                        ok = False
+                        err = str(reset_exc)
+                    elif not err:
+                        err = str(reset_exc)
                 with self._lock:
                     self._is_update_job = False
                     self._busy = False

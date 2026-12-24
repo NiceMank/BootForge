@@ -1423,6 +1423,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "Annuler et quitter",
         "en": "Cancel & Quit",
     },
+    "close_untracked_uac_title": {
+        "fr": "Processus élevé non suivi actif",
+        "en": "Untracked elevated process active",
+    },
+    "close_untracked_uac_body": {
+        "fr": "Le processus administrateur lancé via UAC n'a pas renvoyé de handle suivi : BootForge ne peut pas confirmer son arrêt et il peut encore écrire sur la clé USB. Un signal d'annulation coopératif sera envoyé, mais vérifiez le Gestionnaire des tâches avant de débrancher la clé. Forcer la fermeture de la fenêtre BootForge quand même ?",
+        "en": "The elevated UAC worker returned no tracked process handle: BootForge cannot confirm it has stopped and it may still be writing to the USB drive. A cooperative cancel signal will be sent, but check Task Manager before unplugging the drive. Force-close the BootForge window anyway?",
+    },
     "direct_summary_wait_usb": {
         "fr": "Branchez une clé USB dans la barre supérieure pour continuer.",
         "en": "Plug in a USB drive in the top bar to continue.",

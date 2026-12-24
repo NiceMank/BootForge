@@ -150,6 +150,10 @@ class WinTaskController(QObject):
         with self._lock:
             return self._busy or self._untracked_elevated_active
 
+    def is_untracked_elevated_active(self) -> bool:
+        with self._lock:
+            return self._untracked_elevated_active
+
     def _start_worker(self, target: Callable[[], None]) -> None:
         th = threading.Thread(target=target, daemon=True)
         with self._lock:
@@ -351,6 +355,10 @@ class WinTaskController(QObject):
                         self._cancel_channel = None
                         self._is_engine_job = False
                 if not keep_locked:
+                    try:
+                        get_global_registry().reset(force=False)
+                    except Exception:
+                        pass
                     self._set_busy(False)
                     cancel_channel.cleanup()
                     for p in (job_file, event_file):
