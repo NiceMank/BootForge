@@ -77,7 +77,7 @@ Un bouton de bascule instantané dans l'en-tête permet d'adapter l'interface à
 
 ### 🌍 5. Interface bilingue en direct (Français et Anglais)
 - **Basculement instantané** : Changez de langue à tout moment entre le Français (`FR 🇫🇷`) et l'Anglais (`EN 🇬🇧`) depuis la barre de titre, sans redémarrer le logiciel.
-- **Traductions natives soignées** : Les 4 espaces de travail, les fenêtres d'options, les indicateurs d'état et les avertissements de sécurité sont intégralement traduits.
+- **Traductions FR / EN** : Les 4 espaces de travail principaux, les boîtes de dialogue de confirmation, les options et les indicateurs d'état principaux sont traduits en français et en anglais (un reliquat mesuré de chaînes françaises subsiste dans les journaux techniques, messages moteur et quelques libellés secondaires, suivi par cliquet AST dans `engine/tests/test_i18n.py`).
 - **Détection automatique du système** : Détecte la langue de votre système d'exploitation dès le premier lancement et mémorise votre préférence.
 
 ### 🔄 6. Mises à jour automatiques vérifiées cryptographiquement (GitHub Releases)

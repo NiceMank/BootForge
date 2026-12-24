@@ -81,6 +81,8 @@ class BootForgeMainWindow(QMainWindow):
         self._syncing_dropdown = False
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._refresh_gen = 0
+        self._refresh_in_flight = False
+        self._refresh_pending = False
         self._deferred_hotplug_refresh = False
         self._job_copy_warnings = 0
         self._allow_close_now = False
@@ -535,23 +537,40 @@ class BootForgeMainWindow(QMainWindow):
         self._console_wrap.setVisible(checked)
 
     def refresh_devices(self, silent: bool = False) -> None:
+        if self._task_ctrl.is_busy():
+            self._deferred_hotplug_refresh = True
+            return
+        if getattr(self, "_refresh_in_flight", False):
+            self._refresh_pending = True
+            return
+        self._refresh_in_flight = True
         self._refresh_gen += 1
         req_gen = self._refresh_gen
         prev_paths = {d["path"] for d in self._devices}
 
+        def _finish() -> None:
+            self._refresh_in_flight = False
+            if getattr(self, "_refresh_pending", False):
+                self._refresh_pending = False
+                BootForgeMainWindow.refresh_devices(self, silent=True)
+
         def _ok(devs: List[Dict[str, Any]]) -> None:
             if req_gen != self._refresh_gen:
+                _finish()
                 return
             new_paths = {d["path"] for d in devs}
             self._devices = devs
             self._rebuild_device_dropdown()
             if silent and prev_paths != new_paths:
                 self.show_toast(t("app_hotplug_changed"), level="info")
+            _finish()
 
         def _err(msg: str) -> None:
             if req_gen != self._refresh_gen:
+                _finish()
                 return
-            self.append_log("error", f"Erreur inventaire disques : {msg}")
+            self.append_log("error", t("log_disk_read_error", err=msg))
+            _finish()
 
         self._async_helper.run_fn(list_block_devices, _ok, _err)
 
@@ -588,12 +607,12 @@ class BootForgeMainWindow(QMainWindow):
                     self._cmb_device.addItem(t("app_select_device_placeholder"))
                     for d in visible:
                         sz_txt = format_bytes(d.get("size_bytes", 0))
-                        vtoy = " (Multi-systèmes)" if d.get("ventoy_detected") else ""
+                        vtoy = t("app_device_multiboot_tag") if d.get("ventoy_detected") else ""
                         if self._simple_mode:
-                            self._cmb_device.addItem(f"{d.get('model', 'Clé USB')} — {sz_txt}{vtoy}")
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_usb_fallback'))} — {sz_txt}{vtoy}")
                         else:
-                            lock = " [SYSTÈME VERROUILLÉ]" if d.get("is_system_disk") else ""
-                            self._cmb_device.addItem(f"{d.get('model', 'Disque')} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
+                            lock = t("app_device_locked_tag") if d.get("is_system_disk") else ""
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_disk_fallback'))} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
                     self._visible_devices = [{}] + visible
                     self._cmb_device.setCurrentIndex(0)
                     self._selected_device_path = ""
@@ -601,12 +620,12 @@ class BootForgeMainWindow(QMainWindow):
                 else:
                     for d in visible:
                         sz_txt = format_bytes(d.get("size_bytes", 0))
-                        vtoy = " (Multi-systèmes)" if d.get("ventoy_detected") else ""
+                        vtoy = t("app_device_multiboot_tag") if d.get("ventoy_detected") else ""
                         if self._simple_mode:
-                            self._cmb_device.addItem(f"{d.get('model', 'Clé USB')} — {sz_txt}{vtoy}")
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_usb_fallback'))} — {sz_txt}{vtoy}")
                         else:
-                            lock = " [SYSTÈME VERROUILLÉ]" if d.get("is_system_disk") else ""
-                            self._cmb_device.addItem(f"{d.get('model', 'Disque')} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
+                            lock = t("app_device_locked_tag") if d.get("is_system_disk") else ""
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_disk_fallback'))} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
                     if match_idx is not None:
                         self._cmb_device.setCurrentIndex(match_idx)
                     else:
@@ -698,7 +717,7 @@ class BootForgeMainWindow(QMainWindow):
         elif etype == "log":
             self.append_log(str(ev.get("level") or "info"), str(ev.get("message") or ""))
         elif etype == "error":
-            msg = str(ev.get("message") or "Erreur")
+            msg = str(ev.get("message") or t("status_badge_error"))
             self.append_log("error", msg)
             self._lbl_status_msg.setText(msg)
             self._lbl_status_badge.setText(t("status_badge_error"))
@@ -706,7 +725,7 @@ class BootForgeMainWindow(QMainWindow):
         elif etype == "benchmark_result":
             mbps = float(ev.get("read_mbps") or 0.0)
             self._view_toolbox.set_benchmark_result(mbps)
-            self.append_log("info", f"Débit de lecture mesuré : {mbps:.2f} Mo/s")
+            self.append_log("info", t("log_benchmark_speed", speed=f"{mbps:.2f}"))
 
     def _handle_job_done(self, ok: bool, exit_code: int, err_msg: str) -> None:
         still_locked = self._task_ctrl.is_busy()
@@ -727,7 +746,7 @@ class BootForgeMainWindow(QMainWindow):
             self._lbl_status_badge.setText(t("status_badge_error"))
             if err_msg:
                 self._lbl_status_msg.setText(err_msg)
-            self.show_toast(f"Échec de l'opération : {err_msg or f'Code {exit_code}'}", level="error")
+            self.show_toast(t("status_op_failed_win", err=err_msg or f"Code {exit_code}"), level="error")
         if not still_locked:
             if self._deferred_hotplug_refresh:
                 self._deferred_hotplug_refresh = False

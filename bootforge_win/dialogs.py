@@ -842,9 +842,13 @@ class UpdatesWinDialog(QDialog):
         except Exception as exc:
             self._busy_net = False
             self._btn_check.setEnabled(True)
-            self._btn_install.setEnabled(
-                bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy())
+            can_retry = bool(
+                self._result
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
+                and not self._is_busy()
             )
+            self._btn_install.setEnabled(can_retry)
             self._lbl_status.setText(t("update_status_blocked", reason=str(exc)))
             self._on_toast(str(exc))
 
@@ -854,8 +858,8 @@ class UpdatesWinDialog(QDialog):
         if not ok:
             can_retry = bool(
                 self._result
-                and self._result.status == "available"
-                and self._result.verified
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
                 and not self._is_busy()
             )
             self._btn_install.setEnabled(can_retry)

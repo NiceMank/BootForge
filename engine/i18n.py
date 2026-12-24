@@ -1712,6 +1712,62 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "Avertissement copie : {count} élément(s) ignoré(s) ({items})",
         "en": "Copy warning: {count} item(s) skipped ({items})",
     },
+    "status_sim_done_toast": {
+        "fr": "Simulation validée sans écriture.",
+        "en": "Simulation validated with no writes.",
+    },
+    "status_op_done_toast": {
+        "fr": "Opération terminée avec succès !",
+        "en": "Operation completed successfully!",
+    },
+    "status_op_failed_simple": {
+        "fr": "L’opération a été annulée ou a échoué.",
+        "en": "The operation was cancelled or failed.",
+    },
+    "status_op_failed_adv": {
+        "fr": "Opération arrêtée ou en erreur (code {code}).",
+        "en": "Operation stopped or failed (code {code}).",
+    },
+    "status_op_failed_win": {
+        "fr": "Échec de l'opération : {err}",
+        "en": "Operation failed: {err}",
+    },
+    "status_verifying_plan": {
+        "fr": "Vérification du plan...",
+        "en": "Verifying plan...",
+    },
+    "status_auth_required": {
+        "fr": "Autorisation requise pour écrire sur la clé...",
+        "en": "Authorization required to write to the drive...",
+    },
+    "status_running_action": {
+        "fr": "Exécution ({action})...",
+        "en": "Running ({action})...",
+    },
+    "log_disk_read_error": {
+        "fr": "Erreur lecture disques : {err}",
+        "en": "Disk inventory error: {err}",
+    },
+    "log_benchmark_speed": {
+        "fr": "Débit de lecture mesuré : {speed} Mo/s",
+        "en": "Measured read speed: {speed} MB/s",
+    },
+    "app_device_multiboot_tag": {
+        "fr": " (Multi-systèmes)",
+        "en": " (Multi-boot)",
+    },
+    "app_device_locked_tag": {
+        "fr": " [SYSTÈME VERROUILLÉ]",
+        "en": " [SYSTEM LOCKED]",
+    },
+    "app_device_usb_fallback": {
+        "fr": "Clé USB",
+        "en": "USB Drive",
+    },
+    "app_device_disk_fallback": {
+        "fr": "Disque",
+        "en": "Disk",
+    },
     "device_removed_notice": {
         "fr": "La clé USB sélectionnée a été débranchée. Choisissez un périphérique.",
         "en": "The selected USB drive was disconnected. Please choose a device.",

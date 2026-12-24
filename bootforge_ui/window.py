@@ -64,6 +64,8 @@ class BootForgeWindow(Adw.ApplicationWindow):
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._hotplug_timer_id = 0
         self._refresh_gen = 0
+        self._refresh_in_flight = False
+        self._refresh_pending = False
         self._deferred_hotplug_refresh = False
         self._job_copy_warnings = 0
         self._allow_close_now = False
@@ -620,17 +622,32 @@ class BootForgeWindow(Adw.ApplicationWindow):
             initial_result=self._latest_update_result,
             controller=self._proc,
             on_result_changed=self._sync_update_pill,
+            on_busy_change=self._on_busy_change,
         ).present(self)
 
     def refresh_devices(self, silent: bool = False) -> None:
+        if self._proc.is_busy():
+            self._deferred_hotplug_refresh = True
+            return
+        if getattr(self, "_refresh_in_flight", False):
+            self._refresh_pending = True
+            return
+        self._refresh_in_flight = True
         self._refresh_gen += 1
         req_gen = self._refresh_gen
         if not silent:
             self._btn_refresh_dev.set_sensitive(False)
         prev_paths = {d["path"] for d in self._devices}
 
+        def _finish() -> None:
+            self._refresh_in_flight = False
+            if getattr(self, "_refresh_pending", False):
+                self._refresh_pending = False
+                BootForgeWindow.refresh_devices(self, silent=True)
+
         def _ok(devs: List[Dict[str, Any]]) -> None:
             if req_gen != self._refresh_gen:
+                _finish()
                 return
             self._btn_refresh_dev.set_sensitive(True)
             new_paths = {d["path"] for d in devs}
@@ -638,12 +655,15 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self._rebuild_device_dropdown()
             if silent and prev_paths != new_paths:
                 self.show_toast(t("app_hotplug_changed"))
+            _finish()
 
         def _err(msg: str) -> None:
             if req_gen != self._refresh_gen:
+                _finish()
                 return
             self._btn_refresh_dev.set_sensitive(True)
-            self.append_log("error", f"Erreur lecture disques : {msg}")
+            self.append_log("error", t("log_disk_read_error", err=msg))
+            _finish()
 
         run_async(list_block_devices, _ok, _err)
 
@@ -811,16 +831,16 @@ class BootForgeWindow(Adw.ApplicationWindow):
                     self.show_toast(warn_msg)
                 else:
                     self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
-                    self.show_toast("Simulation validée sans écriture." if dry_run else "Opération terminée avec succès !")
+                    self.show_toast(t("status_sim_done_toast") if dry_run else t("status_op_done_toast"))
             else:
                 self._set_status_badge(t("status_badge_error"), "bf-pill-err", show_pill=(not self._simple_mode))
                 if self._simple_mode:
                     self._progress_bar.set_visible(False)
                     self._pct_lbl.set_visible(False)
                 self.show_toast(
-                    "L’opération a été annulée ou a échoué."
+                    t("status_op_failed_simple")
                     if self._simple_mode
-                    else f"Opération arrêtée ou en erreur (code {exit_code})."
+                    else t("status_op_failed_adv", code=exit_code)
                 )
             if self._deferred_hotplug_refresh:
                 self._deferred_hotplug_refresh = False
@@ -844,9 +864,9 @@ class BootForgeWindow(Adw.ApplicationWindow):
                 show_pill=(not self._simple_mode),
             )
             self._status_msg.set_label(
-                "Vérification du plan..."
+                t("status_verifying_plan")
                 if dry_run
-                else ("Autorisation requise pour écrire sur la clé..." if self._simple_mode else f"Exécution ({job.get('action')})...")
+                else (t("status_auth_required") if self._simple_mode else t("status_running_action", action=job.get("action")))
             )
             self._btn_cancel.set_sensitive(True)
             self._btn_cancel.set_visible(True)

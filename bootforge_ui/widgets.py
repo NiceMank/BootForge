@@ -767,10 +767,12 @@ class UpdatesDialog(Adw.Dialog):
         initial_result: Optional[UpdateCheckResult] = None,
         controller: Optional[Any] = None,
         on_result_changed: Optional[Callable[[Optional[UpdateCheckResult]], None]] = None,
+        on_busy_change: Optional[Callable[[bool], None]] = None,
     ) -> None:
         super().__init__()
         self._controller = controller
         self._on_result_changed = on_result_changed
+        self._on_busy_change = on_busy_change
         self.set_title(t("update_title"))
         self.set_content_width(580)
         self.set_content_height(500)
@@ -936,24 +938,48 @@ class UpdatesDialog(Adw.Dialog):
             GLib.idle_add(self._progress.set_fraction, frac)
 
         if self._controller is not None:
+            done_fired = False
+
+            def _wrapped_done(ok: bool, outcome: Dict[str, Any], err: str) -> None:
+                nonlocal done_fired
+                done_fired = True
+                self._on_install_done(ok, outcome, err)
+
             try:
                 started = self._controller.run_update_install(
                     res,
                     progress_cb=_prog,
-                    on_done=self._on_install_done,
+                    on_done=_wrapped_done,
                 )
             except Exception as exc:
                 self._busy_net = False
                 self._btn_check.set_sensitive(True)
-                self._btn_install.set_sensitive(bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy()))
+                can_retry = bool(
+                    self._result
+                    and getattr(self._result, "status", None) == "available"
+                    and getattr(self._result, "verified", False)
+                    and not self._is_busy()
+                )
+                self._btn_install.set_sensitive(can_retry)
                 self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
                 self._on_toast(str(exc))
+                if getattr(self, "_on_busy_change", None) is not None:
+                    self._on_busy_change(False)
                 return
             if not started:
                 self._busy_net = False
                 self._btn_check.set_sensitive(True)
-                self._btn_install.set_sensitive(bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy()))
+                can_retry = bool(
+                    self._result
+                    and getattr(self._result, "status", None) == "available"
+                    and getattr(self._result, "verified", False)
+                    and not self._is_busy()
+                )
+                self._btn_install.set_sensitive(can_retry)
                 self._row_ver.set_subtitle(t("update_status_busy"))
+                return
+            if not done_fired and getattr(self, "_on_busy_change", None) is not None:
+                self._on_busy_change(True)
             return
 
         def _worker() -> None:
@@ -966,21 +992,31 @@ class UpdatesDialog(Adw.Dialog):
 
         try:
             threading.Thread(target=_worker, daemon=True).start()
+            if getattr(self, "_on_busy_change", None) is not None:
+                self._on_busy_change(True)
         except Exception as exc:
             self._busy_net = False
             self._btn_check.set_sensitive(True)
-            self._btn_install.set_sensitive(bool(self._result and self._result.status == "available" and self._result.verified and not self._is_busy()))
+            can_retry = bool(
+                self._result
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
+                and not self._is_busy()
+            )
+            self._btn_install.set_sensitive(can_retry)
             self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
             self._on_toast(str(exc))
 
     def _on_install_done(self, ok: bool, outcome: Dict[str, Any], err: str) -> None:
         self._busy_net = False
         self._btn_check.set_sensitive(True)
+        if getattr(self, "_on_busy_change", None) is not None:
+            self._on_busy_change(False)
         if not ok:
             can_retry = bool(
                 self._result
-                and self._result.status == "available"
-                and self._result.verified
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
                 and not self._is_busy()
             )
             self._btn_install.set_sensitive(can_retry)

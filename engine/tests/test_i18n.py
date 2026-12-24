@@ -157,87 +157,131 @@ class BootForgeI18nTests(unittest.TestCase):
 
     @staticmethod
     def _extract_hardcoded_french(source: str, filename: str = "<mem>") -> list[tuple[int, str, str]]:
+        """Free-form AST scanner covering widgets, logging, exceptions, dict/list, return, assign, %, .format, QMessageBox, placeholders, and unaccented French."""
         import ast
         import re
 
-        fr_hint = re.compile(
-            r"[àâäéèêëîïôöùûüçœ’«»]|(Choisir|Analyser|Aucun|Fichier|Clé|Dossier|Options|Mode |Schéma|Système|Formatage|Nom |Espace|Installer|Créer|Copie |Copier|en cours|Supprimer|Annuler|Fermer|Mémoire|Persistance|Télécharg|Mise à jour|Journal|Erreur|Prêt|En attente|Alerte|Astuce|Vérif|Outils|Aperçu|Paramètres|Configuration|Restaurer|Sauvegarder|Vitesse|Taille|Délai|Table |Prise |Masquer|Afficher|Ignorer|Autoriser|Contournement|Compte|Mot de passe|Langue|Personnalis|Conserver|Ajouter|Appliquer|Exécuter|Lire |Simuler|Démarrer|Lecture|Analyse|Test |Réinitialis|Effacer|Branchez|Sélectionnez|Cliquez|Glissez|Veuillez|Toutes|Tous |Impossible|Échec|Introuvable|Insuffisant|Annulé|Corrompu|Opération|Périphérique|Chargeur|Partition|Sauvegarde|Image )",
+        fr_accent_re = re.compile(r"[àâäéèêëîïôöùûüçœ’«»]")
+        fr_word_re = re.compile(
+            r"\b(?:choisir|aucun|aucune|fichier|fichiers|dossier|dossiers|schema|systeme|systemes|formatage|"
+            r"espace|installer|creer|copie|copier|en cours|supprimer|annuler|annule|annulee|fermer|memoire|"
+            r"persistance|telechargement|telecharger|mise a jour|journal|erreur|erreurs|pret|en attente|alerte|"
+            r"astuce|verification|verifier|outils|apercu|parametres|configuration|restaurer|sauvegarder|sauvegarde|"
+            r"vitesse|taille|delai|masquer|afficher|ignorer|autoriser|contournement|compte|mot de passe|langue|"
+            r"personnaliser|conserver|ajouter|appliquer|executer|simuler|demarrer|lecture|analyse|reinitialiser|"
+            r"effacer|branchez|selectionnez|cliquez|glissez|veuillez|toutes|impossible|echec|introuvable|"
+            r"insuffisant|corrompu|operation|peripherique|chargeur|cle usb|disque|secteur|bloquee|termine|"
+            r"terminee|succes|attention|invalide|detecte|detectee|absent|absente|requis|requise|donnees|"
+            r"nom du|du volume|la cle|le disque|les donnees|un fichier)\b",
             re.I,
         )
-        target_calls = {
-            "Label", "Button", "ToggleButton", "CheckButton", "ActionRow", "SwitchRow",
-            "EntryRow", "ExpanderRow", "PreferencesGroup", "AlertDialog", "Dialog",
-            "FileDialog", "Window", "QLabel", "QPushButton", "QCheckBox", "QRadioButton",
-            "QGroupBox", "set_title", "set_subtitle", "set_description", "set_label",
-            "set_tooltip_text", "setText", "setToolTip", "setWindowTitle", "setPlaceholderText",
-            "addItem", "addItems", "make_icon_button", "set_button_text", "_on_toast",
-            "show_toast", "set_layout", "present_confirm_destroy_dialog", "ConfirmDestroyDialog",
-            "_on_log", "append_log", "emit_log", "emit_progress", "emit",
-            "RuntimeError", "ValueError", "OSError", "FileNotFoundError", "SafetyViolationError",
-            "InterruptedError", "UpdateVerificationError",
+        fr_single_word_re = re.compile(
+            r"\b(?:choisir|aucun|aucune|fichier|dossier|formatage|installer|supprimer|annuler|fermer|erreur|"
+            r"outils|apercu|restaurer|sauvegarder|effacer|introuvable|insuffisant|corrompu|peripherique|"
+            r"disque|invalide|absent|requis|donnees|attention|echec)\b",
+            re.I,
+        )
+        tech_skip_re = re.compile(
+            r"^(?:https?://|/|\\|\.\.?/|#|@|--?[a-z]|SELECT |<[\w?]|function |\$[A-Z]|[A-Za-z0-9_./:\\-]+$)"
+        )
+        allow_technical = {
+            "VTOY_DEFAULT_MENU_MODE (TreeView)",
+            "EFFACER",
+            "ERASE",
         }
-        allow_technical = {"VTOY_DEFAULT_MENU_MODE (TreeView)"}
+
         tree = ast.parse(source, filename=filename)
+
+        docstring_nodes: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if (
+                    node.body
+                    and isinstance(node.body[0], ast.Expr)
+                    and isinstance(node.body[0].value, ast.Constant)
+                    and isinstance(node.body[0].value.value, str)
+                ):
+                    docstring_nodes.add(id(node.body[0].value))
+
+        t_key_nodes: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                if (
+                    name == "t"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                ):
+                    t_key_nodes.add(id(node.args[0]))
+
         hits: list[tuple[int, str, str]] = []
+        visited_sub: set[int] = set()
 
-        def _is_t_call(n: ast.AST) -> bool:
-            if not isinstance(n, ast.Call):
+        def _is_french_text(s: str) -> bool:
+            cleaned = " ".join(s.split()).strip()
+            if len(cleaned) < 3 or cleaned in allow_technical:
                 return False
-            fn = n.func
-            name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
-            return name == "t"
+            if fr_accent_re.search(cleaned):
+                return True
+            if tech_skip_re.match(cleaned) and not fr_single_word_re.fullmatch(cleaned):
+                return False
+            if fr_word_re.search(cleaned):
+                return (" " in cleaned) or bool(fr_single_word_re.search(cleaned))
+            return False
 
-        def _collect_strings(expr: ast.AST) -> list[str]:
-            if _is_t_call(expr):
-                return []
-            if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-                return [expr.value]
-            if isinstance(expr, ast.JoinedStr):
+        def _flatten_str_expr(node: ast.AST) -> str | None:
+            if id(node) in docstring_nodes or id(node) in t_key_nodes:
+                return None
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
                 parts = []
-                for v in expr.values:
+                for v in node.values:
                     if isinstance(v, ast.Constant) and isinstance(v.value, str):
                         parts.append(v.value)
+                        visited_sub.add(id(v))
                     elif isinstance(v, ast.FormattedValue):
-                        parts.extend(_collect_strings(v.value))
-                return ["".join(parts)] if parts else []
-            if isinstance(expr, ast.IfExp):
-                return _collect_strings(expr.body) + _collect_strings(expr.orelse)
-            if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-                left = _collect_strings(expr.left)
-                right = _collect_strings(expr.right)
-                if left and right:
-                    return ["".join(left) + "".join(right)]
-                return left + right
-            if isinstance(expr, ast.Call):
-                out: list[str] = []
-                for sub in list(expr.args) + [kw.value for kw in expr.keywords]:
-                    out.extend(_collect_strings(sub))
-                return out
-            if isinstance(expr, (ast.Tuple, ast.List)):
-                out = []
-                for elt in expr.elts:
-                    out.extend(_collect_strings(elt))
-                return out
-            return []
+                        parts.append("{}")
+                return "".join(parts)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+                if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str):
+                    visited_sub.add(id(node.left))
+                    return node.left.value
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+                if isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str):
+                    visited_sub.add(id(node.func.value))
+                    return node.func.value.value
+            return None
 
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
-            if fname not in target_calls:
-                continue
-            seen_on_node: set[str] = set()
-            for snode in list(node.args) + [kw.value for kw in node.keywords]:
-                for val in _collect_strings(snode):
-                    cleaned = val.strip()
-                    if len(cleaned) >= 3 and cleaned not in allow_technical and fr_hint.search(cleaned):
-                        if cleaned not in seen_on_node:
-                            seen_on_node.add(cleaned)
-                            hits.append((node.lineno, fname, cleaned))
+        def _walk(node: ast.AST) -> None:
+            if id(node) in visited_sub or id(node) in docstring_nodes or id(node) in t_key_nodes:
+                return
+            text = _flatten_str_expr(node)
+            if text is not None:
+                if _is_french_text(text):
+                    hits.append((getattr(node, "lineno", 0), type(node).__name__, " ".join(text.split())[:80]))
+                if isinstance(node, ast.JoinedStr):
+                    for v in node.values:
+                        if isinstance(v, ast.FormattedValue):
+                            _walk(v.value)
+                elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+                    _walk(node.right)
+                elif isinstance(node, ast.Call):
+                    for a in node.args:
+                        _walk(a)
+                    for kw in node.keywords:
+                        _walk(kw.value)
+                return
+            for child in ast.iter_child_nodes(node):
+                _walk(child)
+
+        _walk(tree)
         return hits
 
-    def test_ast_detector_catches_all_16_trapped_forms(self):
+    def test_ast_detector_catches_all_24_freeform_forms(self):
+        """R3-7: Verify free-form AST detector catches 24/24 constructs (not just a closed widget call list)."""
         samples = [
             'Gtk.Label(label="Choisir une clé")',
             'Gtk.Label(label=f"Erreur : {code}")',
@@ -253,20 +297,29 @@ class BootForgeI18nTests(unittest.TestCase):
             'raise RuntimeError("Impossible de monter la partition")',
             'raise ValueError(f"Taille invalide : {x}")',
             'raise OSError(f"Espace insuffisant : {req}")',
-            'QMessageBox_lbl.setToolTip("Effacer toutes les données")',
-            'present_confirm_destroy_dialog(self, dev, "Suppression", "Toutes les données seront effacées", cb)',
+            'QMessageBox.warning(self, "Attention", "Toutes les données seront effacées")',
+            'entry.setPlaceholderText("Nom du volume USB")',
+            'logging.warning("Disque cible introuvable")',
+            'msg = "Aucune clé détectée"',
+            'def f(): return "Opération terminée"',
+            'info = {"status": "Formatage en cours"}',
+            'choices = ["Effacer le disque", "Conserver les fichiers"]',
+            'txt = "Erreur code %d" % rc',
+            'txt = "Taille attendue : {}".format(sz)',
+            'msg = "Aucune cle USB detectee"',
         ]
         missed = [s for s in samples if not self._extract_hardcoded_french(s)]
-        self.assertEqual(missed, [], f"AST detector missed trapped sample(s): {missed}")
-        self.assertEqual(len(samples), 16)
-        # Ensure translated t(...) calls are NOT flagged
+        self.assertEqual(missed, [], f"Free-form AST detector missed sample(s): {missed}")
+        self.assertEqual(len(samples), 24)
+        # Ensure translated t(...) calls and docstrings are NOT flagged
         self.assertEqual(self._extract_hardcoded_french('Gtk.Label(label=t("ui_001"))'), [])
+        self.assertEqual(self._extract_hardcoded_french('def f():\n    """Docstring en français ignorée."""\n    return 1'), [])
 
     def test_untranslated_french_audit_ratchet(self):
-        """R2-8 Option B: honest AST measurement across bootforge_ui/, bootforge_win/, and engine/.
+        """R3-7: Honest free-form AST ratchet across bootforge_ui/, bootforge_win/, and engine/.
 
-        Prevents regressions while documenting the exact remaining hardcoded French strings
-        (principally f-strings, logs, and exceptions not yet routed through t()).
+        Baseline measured on 81b6ff7 with this free-form scanner: bootforge_ui=100, bootforge_win=80, engine=258.
+        Round 3 ceilings strictly below 81b6ff7 in every directory so regressions (and 81b6ff7 itself) fail.
         """
         from pathlib import Path
 
@@ -280,13 +333,12 @@ class BootForgeI18nTests(unittest.TestCase):
                 total += len(self._extract_hardcoded_french(path.read_text(encoding="utf-8"), filename=str(path)))
             counts[folder] = total
 
-        # Exact Round 2 ratchet ceilings (measured on 2026-12-23; update downward when extracting more keys)
-        ceilings = {"bootforge_ui": 53, "bootforge_win": 43, "engine": 205}
+        ceilings = {"bootforge_ui": 92, "bootforge_win": 73, "engine": 256}
         for folder, ceiling in ceilings.items():
             self.assertLessEqual(
                 counts[folder],
                 ceiling,
-                f"New untranslated French strings added in {folder}/ ({counts[folder]} > ceiling {ceiling})",
+                f"Untranslated French string count exceeded ratchet in {folder}/ ({counts[folder]} > ceiling {ceiling})",
             )
 
 
