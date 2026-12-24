@@ -1431,6 +1431,62 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fr": "Le processus administrateur lancé via UAC n'a pas renvoyé de handle suivi : BootForge ne peut pas confirmer son arrêt et il peut encore écrire sur la clé USB. Un signal d'annulation coopératif sera envoyé, mais vérifiez le Gestionnaire des tâches avant de débrancher la clé. Forcer la fermeture de la fenêtre BootForge quand même ?",
         "en": "The elevated UAC worker returned no tracked process handle: BootForge cannot confirm it has stopped and it may still be writing to the USB drive. A cooperative cancel signal will be sent, but check Task Manager before unplugging the drive. Force-close the BootForge window anyway?",
     },
+    "err_check_deps": {
+        "fr": "Erreur vérification outils : {err}",
+        "en": "Tools check error: {err}",
+    },
+    "err_engine_generic": {
+        "fr": "Erreur moteur",
+        "en": "Engine error",
+    },
+    "log_usb_speed_mbps": {
+        "fr": "Vitesse de lecture USB : {mbps:.2f} Mo/s",
+        "en": "USB read speed: {mbps:.2f} MB/s",
+    },
+    "log_dry_run_ok": {
+        "fr": "Simulation validée : {mode} sur {device}",
+        "en": "Simulation validated: {mode} on {device}",
+    },
+    "err_xml_gen": {
+        "fr": "Erreur de génération : {err}",
+        "en": "Generation error: {err}",
+    },
+    "driver_walk_err": {
+        "fr": "Lecture dossier pilotes impossible ({path}) : {err}",
+        "en": "Unable to read driver directory ({path}): {err}",
+    },
+    "driver_case_collision": {
+        "fr": "Collision de casse détectée dans les pilotes (incompatible FAT/exFAT) : {a} vs {b}",
+        "en": "Case collision detected in drivers (FAT/exFAT incompatible): {a} vs {b}",
+    },
+    "driver_skip_symlink_dir": {
+        "fr": "Dossier lien symbolique ignoré (pilotes) : {path}",
+        "en": "Skipped symlink directory (drivers): {path}",
+    },
+    "driver_skip_symlink": {
+        "fr": "Lien symbolique ignoré (pilotes) : {path}",
+        "en": "Skipped symlink (drivers): {path}",
+    },
+    "driver_skip_nonreg": {
+        "fr": "Entrée non régulière ignorée (pilotes) : {path}",
+        "en": "Skipped non-regular entry (drivers): {path}",
+    },
+    "driver_skip_summary": {
+        "fr": "{count} élément(s) ignoré(s) pendant l'injection des pilotes.",
+        "en": "{count} item(s) skipped during driver injection.",
+    },
+    "driver_copy_cancelled": {
+        "fr": "Injection des pilotes annulée par l'utilisateur.",
+        "en": "Driver injection cancelled by user.",
+    },
+    "copy_walk_err": {
+        "fr": "Lecture dossier source impossible ({path}) : {err}",
+        "en": "Unable to read source directory ({path}): {err}",
+    },
+    "copy_interrupted": {
+        "fr": "Copie interrompue par l'utilisateur.",
+        "en": "Copy interrupted by user.",
+    },
     "direct_summary_wait_usb": {
         "fr": "Branchez une clé USB dans la barre supérieure pour continuer.",
         "en": "Plug in a USB drive in the top bar to continue.",

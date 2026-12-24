@@ -206,7 +206,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_toast=self.show_toast,
             on_layout_changed=lambda: None,
         )
-        self._page_direct = self._stack.add_titled(self._view_direct, "direct", "Créer une clé")
+        self._page_direct = self._stack.add_titled(self._view_direct, "direct", t("nav_direct_simple"))
         self._page_direct.set_icon_name("media-optical-symbolic")
 
         self._view_ventoy = MultiBootView(
@@ -216,7 +216,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_log=self.append_log,
             on_toast=self.show_toast,
         )
-        self._page_ventoy = self._stack.add_titled(self._view_ventoy, "ventoy", "Multi-systèmes")
+        self._page_ventoy = self._stack.add_titled(self._view_ventoy, "ventoy", t("nav_ventoy_simple"))
         self._page_ventoy.set_icon_name("drive-multidisk-symbolic")
 
         self._view_toolbox = ToolboxView(
@@ -228,7 +228,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_toast=self.show_toast,
             on_busy_change=self._on_busy_changed,
         )
-        self._page_toolbox = self._stack.add_titled(self._view_toolbox, "toolbox", "Réparer & Vérifier")
+        self._page_toolbox = self._stack.add_titled(self._view_toolbox, "toolbox", t("nav_toolbox_simple"))
         self._page_toolbox.set_icon_name("applications-system-symbolic")
 
         self._view_catalog = CatalogView(
@@ -240,7 +240,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_use_in_direct=self._jump_to_direct_with_iso,
             on_use_in_ventoy=self._jump_to_ventoy_with_iso,
         )
-        self._page_catalog = self._stack.add_titled(self._view_catalog, "catalog", "Télécharger un OS")
+        self._page_catalog = self._stack.add_titled(self._view_catalog, "catalog", t("nav_catalog_simple"))
         self._page_catalog.set_icon_name("folder-download-symbolic")
 
         self._toast_overlay.set_child(self._stack)
@@ -674,7 +674,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
                 self.show_toast(t("app_missing_tools_toast"))
 
         def _err(msg: str) -> None:
-            self.append_log("error", f"Erreur vérification outils : {msg}")
+            self.append_log("error", t("err_check_deps", err=msg))
 
         run_async(check_system_dependencies, _ok, _err)
 
@@ -934,7 +934,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
         elif etype == "log":
             self.append_log(str(ev.get("level") or "info"), str(ev.get("message") or ""))
         elif etype == "error":
-            msg = str(ev.get("message") or "Erreur moteur")
+            msg = str(ev.get("message") or t("err_engine_generic"))
             self.append_log("error", msg)
             self._status_msg.set_label(msg)
             self._set_status_badge(t("status_badge_error"), "bf-pill-err", show_pill=(not self._simple_mode))
@@ -942,9 +942,9 @@ class BootForgeWindow(Adw.ApplicationWindow):
         elif etype == "benchmark_result":
             mbps = float(ev.get("read_mbps") or 0.0)
             self._view_toolbox.set_benchmark_result(mbps)
-            self.append_log("info", f"Vitesse de lecture USB : {mbps:.2f} Mo/s")
+            self.append_log("info", t("log_usb_speed_mbps", mbps=mbps))
         elif etype == "dry_run_plan":
-            self.append_log("info", f"Simulation validée : {ev.get('mode')} sur {ev.get('device')}")
+            self.append_log("info", t("log_dry_run_ok", mode=ev.get("mode"), device=ev.get("device")))
 
     def append_log(self, level: str, message: str) -> None:
         ts = time.strftime("%H:%M:%S")

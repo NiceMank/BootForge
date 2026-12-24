@@ -43,7 +43,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         state = {"swapped": False}
         cmds: list[list[str]] = []
 
-        def fake_validate(_path: str) -> DeviceInfo:
+        def fake_validate(_path: str) -> BlockDeviceInfo:
             return dev_b if state["swapped"] else dev_a
 
         def fake_unmount(_path: str) -> None:
@@ -78,7 +78,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         state = {"swapped": False}
         cmds: list[list[str]] = []
 
-        def fake_validate(_path: str) -> DeviceInfo:
+        def fake_validate(_path: str) -> BlockDeviceInfo:
             return dev_b if state["swapped"] else dev_a
 
         def fake_unmount(_path: str) -> None:
@@ -107,7 +107,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         state = {"swapped": False}
         cmds: list[list[str]] = []
 
-        def fake_validate(_path: str) -> DeviceInfo:
+        def fake_validate(_path: str) -> BlockDeviceInfo:
             return dev_b if state["swapped"] else dev_a
 
         def fake_unmount(_path: str) -> None:
@@ -141,7 +141,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         state = {"swapped": False}
         launched: list[list[str]] = []
 
-        def fake_validate(_path: str) -> DeviceInfo:
+        def fake_validate(_path: str) -> BlockDeviceInfo:
             return dev_b if state["swapped"] else dev_a
 
         def fake_unmount(_path: str) -> None:
@@ -174,7 +174,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         state = {"swapped": False}
         ran: list[list[str]] = []
 
-        def fake_validate(_path: str) -> DeviceInfo:
+        def fake_validate(_path: str) -> BlockDeviceInfo:
             return dev_b if state["swapped"] else dev_a
 
         def fake_unmount(_path: str) -> None:
@@ -211,7 +211,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         expected = build_device_identity(dev_a)
         state = {"after_v2d": False}
 
-        def fake_validate(_path: str) -> DeviceInfo:
+        def fake_validate(_path: str) -> BlockDeviceInfo:
             return dev_b if state["after_v2d"] else dev_a
 
         def fake_run_managed(cmd, **_kw):
@@ -257,7 +257,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         calls = {"n": 0}
         diskpart_calls: list[list[str]] = []
 
-        def fake_validate(_path: str) -> tuple[DeviceInfo, int]:
+        def fake_validate(_path: str) -> tuple[BlockDeviceInfo, int]:
             calls["n"] += 1
             return (dev_a, 2) if calls["n"] == 1 else (dev_b, 2)
 
@@ -299,7 +299,7 @@ class R4PostUnmountIdentityTests(unittest.TestCase):
         expected = build_device_identity(dev_a)
         state = {"after_v2d": False}
 
-        def fake_validate(_path: str) -> tuple[DeviceInfo, int]:
+        def fake_validate(_path: str) -> tuple[BlockDeviceInfo, int]:
             return (dev_b, 2) if state["after_v2d"] else (dev_a, 2)
 
         def fake_run_managed(cmd, **_kw):

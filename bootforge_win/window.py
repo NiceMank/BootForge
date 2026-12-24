@@ -828,7 +828,7 @@ class BootForgeMainWindow(QMainWindow):
             self._deps = deps
 
         def _err(msg: str) -> None:
-            self.append_log("error", f"Erreur vérification outils : {msg}")
+            self.append_log("error", t("err_check_deps", err=msg))
 
         self._async_helper.run_fn(check_system_dependencies, _ok, _err)
 

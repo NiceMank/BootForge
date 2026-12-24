@@ -221,7 +221,7 @@ class WinTweaksDialog(QDialog):
                 xml_txt = build_autounattend_xml(self._collect_data())
                 self._xml_view.setPlainText(xml_txt)
             except Exception as exc:
-                self._xml_view.setPlainText(f"Erreur de génération : {exc}")
+                self._xml_view.setPlainText(t("err_xml_gen", err=exc))
 
     def _copy_xml(self) -> None:
         from PyQt6.QtWidgets import QApplication

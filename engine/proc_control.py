@@ -1018,21 +1018,23 @@ def copy_file_chunked_cancelable(
     fsync: bool = True,
 ) -> int:
     """Copy a single file in bounded chunks, aborting mid-file on cancel and removing partials."""
+    from engine.i18n import t
+
     if cancel_check():
-        raise InterruptedError("Copie interrompue par l'utilisateur.")
+        raise InterruptedError(t("copy_interrupted"))
     copied = 0
     try:
         with open(src, "rb") as fin, open(dst, "wb") as fout:
             while True:
                 if cancel_check():
-                    raise InterruptedError("Copie interrompue par l'utilisateur.")
+                    raise InterruptedError(t("copy_interrupted"))
                 buf = fin.read(chunk_size)
                 if not buf:
                     break
                 fout.write(buf)
                 copied += len(buf)
             if cancel_check():
-                raise InterruptedError("Copie interrompue par l'utilisateur.")
+                raise InterruptedError(t("copy_interrupted"))
             fout.flush()
             if fsync:
                 try:
@@ -1059,49 +1061,84 @@ def copy_drivers_dir_cancelable(
     cancel_check: Callable[[], bool],
     emit_log_fn: Optional[Callable[[str, str], None]] = None,
     chunk_size: int = 1024 * 1024,
+    check_case_collisions: bool = True,
 ) -> List[str]:
-    """Recursively copy a driver tree with chunked mid-file cancel, fsync, and explicit symlink logging."""
+    """Recursively copy a driver tree with case-collision pre-check, os.walk error logging, chunked mid-file cancel, fsync, and symlink logging."""
+    from engine.i18n import t
+
     src_root = Path(os.path.realpath(src_dir))
     skipped: List[str] = []
-    for root, dirs, files in os.walk(src_root, followlinks=False):
+    seen_case_entries: Dict[str, str] = {}
+    planned_dirs: List[Path] = []
+    planned_files: List[tuple[Path, Path]] = []
+
+    def _on_walk_err(exc: OSError) -> None:
+        bad = getattr(exc, "filename", None) or str(src_root)
+        try:
+            rel_bad = str(Path(bad).relative_to(src_root))
+        except ValueError:
+            rel_bad = str(bad)
+        skipped.append(rel_bad)
+        if emit_log_fn is not None:
+            emit_log_fn("warn", t("driver_walk_err", path=rel_bad, err=exc))
+
+    # Pass 1: validate tree (case collisions, symlinks, walk errors) BEFORE mutating dst_dir
+    for root, dirs, files in os.walk(src_root, followlinks=False, onerror=_on_walk_err):
         if cancel_check():
-            raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
+            raise InterruptedError(t("driver_copy_cancelled"))
+        rel_root = Path(root).relative_to(src_root)
         kept_dirs: List[str] = []
         for d in dirs:
             dp = Path(root) / d
+            rel_d = str(rel_root / d)
             if dp.is_symlink():
-                rel_d = str(dp.relative_to(src_root))
                 skipped.append(rel_d)
                 if emit_log_fn is not None:
-                    emit_log_fn("warn", f"Dossier lien symbolique ignoré (pilotes) : {rel_d}")
-            else:
-                kept_dirs.append(d)
+                    emit_log_fn("warn", t("driver_skip_symlink_dir", path=rel_d))
+                continue
+            if check_case_collisions:
+                dkey = rel_d.lower()
+                if dkey in seen_case_entries:
+                    raise ValueError(t("driver_case_collision", a=seen_case_entries[dkey], b=rel_d))
+                seen_case_entries[dkey] = rel_d
+            kept_dirs.append(d)
         dirs[:] = kept_dirs
-        rel = Path(root).relative_to(src_root)
-        target_sub = dst_dir / rel
-        target_sub.mkdir(parents=True, exist_ok=True)
+        planned_dirs.append(dst_dir / rel_root)
         for fn in files:
             if cancel_check():
-                raise InterruptedError("Injection des pilotes annulée par l'utilisateur.")
+                raise InterruptedError(t("driver_copy_cancelled"))
             sf = Path(root) / fn
-            rel_f = str(sf.relative_to(src_root))
+            rel_f = str(rel_root / fn)
             if sf.is_symlink():
                 skipped.append(rel_f)
                 if emit_log_fn is not None:
-                    emit_log_fn("warn", f"Lien symbolique ignoré (pilotes) : {rel_f}")
+                    emit_log_fn("warn", t("driver_skip_symlink", path=rel_f))
                 continue
             if not sf.is_file():
                 skipped.append(rel_f)
                 if emit_log_fn is not None:
-                    emit_log_fn("warn", f"Entrée non régulière ignorée (pilotes) : {rel_f}")
+                    emit_log_fn("warn", t("driver_skip_nonreg", path=rel_f))
                 continue
-            copy_file_chunked_cancelable(
-                sf,
-                target_sub / fn,
-                cancel_check=cancel_check,
-                chunk_size=chunk_size,
-                fsync=True,
-            )
+            if check_case_collisions:
+                fkey = rel_f.lower()
+                if fkey in seen_case_entries:
+                    raise ValueError(t("driver_case_collision", a=seen_case_entries[fkey], b=rel_f))
+                seen_case_entries[fkey] = rel_f
+            planned_files.append((sf, dst_dir / rel_root / fn))
+
+    # Pass 2: create directories and copy validated driver files in cancelable chunks
+    for target_sub in planned_dirs:
+        if cancel_check():
+            raise InterruptedError(t("driver_copy_cancelled"))
+        target_sub.mkdir(parents=True, exist_ok=True)
+    for sf, df in planned_files:
+        copy_file_chunked_cancelable(
+            sf,
+            df,
+            cancel_check=cancel_check,
+            chunk_size=chunk_size,
+            fsync=True,
+        )
     if skipped and emit_log_fn is not None:
-        emit_log_fn("warn", f"{len(skipped)} élément(s) ignoré(s) pendant l’injection des pilotes.")
+        emit_log_fn("warn", t("driver_skip_summary", count=len(skipped)))
     return skipped

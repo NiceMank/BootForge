@@ -27,13 +27,9 @@ class R3GtkHotplugAndCoalesceTests(unittest.TestCase):
             def present(self, _parent):
                 pass
 
-        win = SimpleNamespace(
-            _proc=mock.MagicMock(),
-            show_toast=mock.MagicMock(),
-            _latest_update_result=None,
-            _sync_update_pill=mock.MagicMock(),
-            _on_busy_change=mock.MagicMock(),
-        )
+        win = gtk_win_mod.BootForgeWindow.__new__(gtk_win_mod.BootForgeWindow)
+        win._proc = mock.MagicMock()
+        win._latest_update_result = None
         with mock.patch.object(gtk_win_mod, "UpdatesDialog", _CaptureDlg):
             gtk_win_mod.BootForgeWindow._open_updates(win)
 
@@ -42,7 +38,7 @@ class R3GtkHotplugAndCoalesceTests(unittest.TestCase):
             captured_kwargs,
             "BootForgeWindow._open_updates must wire on_busy_change into UpdatesDialog so deferred hotplug flushes",
         )
-        self.assertIs(captured_kwargs["on_busy_change"], win._on_busy_change)
+        self.assertEqual(getattr(captured_kwargs["on_busy_change"], "__name__", ""), "_on_busy_changed")
 
         # Now prove UpdatesDialog._on_install_done actually invokes on_busy_change(False) -> flushes deferred hotplug
         busy_calls = []

@@ -157,28 +157,36 @@ class BootForgeI18nTests(unittest.TestCase):
 
     @staticmethod
     def _extract_hardcoded_french(source: str, filename: str = "<mem>") -> list[tuple[int, str, str]]:
-        """Free-form AST scanner covering widgets, logging, exceptions, dict/list, return, assign, %, .format, QMessageBox, placeholders, and unaccented French."""
+        """Reproducible AST/regex heuristic covering lowercase+uppercase French accents and unaccented French vocabulary/phrases."""
         import ast
         import re
 
-        fr_accent_re = re.compile(r"[àâäéèêëîïôöùûüçœ’«»]")
+        fr_accent_re = re.compile(r"[àâäéèêëîïôöùûüçœÀÂÄÉÈÊËÎÏÔÖÙÛÜÇŒ’«»]")
         fr_word_re = re.compile(
-            r"\b(?:choisir|aucun|aucune|fichier|fichiers|dossier|dossiers|schema|systeme|systemes|formatage|"
-            r"espace|installer|creer|copie|copier|en cours|supprimer|annuler|annule|annulee|fermer|memoire|"
-            r"persistance|telechargement|telecharger|mise a jour|journal|erreur|erreurs|pret|en attente|alerte|"
-            r"astuce|verification|verifier|outils|apercu|parametres|configuration|restaurer|sauvegarder|sauvegarde|"
-            r"vitesse|taille|delai|masquer|afficher|ignorer|autoriser|contournement|compte|mot de passe|langue|"
-            r"personnaliser|conserver|ajouter|appliquer|executer|simuler|demarrer|lecture|analyse|reinitialiser|"
-            r"effacer|branchez|selectionnez|cliquez|glissez|veuillez|toutes|impossible|echec|introuvable|"
-            r"insuffisant|corrompu|operation|peripherique|chargeur|cle usb|disque|secteur|bloquee|termine|"
-            r"terminee|succes|attention|invalide|detecte|detectee|absent|absente|requis|requise|donnees|"
-            r"nom du|du volume|la cle|le disque|les donnees|un fichier)\b",
+            r"\b(?:choisir|aucun|aucune|fichier|fichiers|dossier|dossiers|repertoire|repertoires|"
+            r"schema|systeme|systemes|formatage|espace|installer|installation|creer|creation|copie|copier|"
+            r"en cours|supprimer|suppression|annuler|annule|annulee|annulation|fermer|fermeture|memoire|"
+            r"persistance|telechargement|telecharger|telecharge|mise a jour|journal|erreur|erreurs|pret|prete|"
+            r"en attente|attente|alerte|astuce|verification|verifier|verifie|verifiee|outils|apercu|parametres|"
+            r"configuration|restaurer|restauration|sauvegarder|sauvegarde|vitesse|taille|delai|masquer|afficher|"
+            r"ignorer|ignore|ignoree|autoriser|contournement|compte|mot de passe|langue|personnaliser|conserver|"
+            r"ajouter|appliquer|executer|simuler|simulation|demarrer|demarrage|amorcage|redemarrage|lecture|"
+            r"ecriture|analyse|reinitialiser|effacer|effacement|branchez|branche|branchee|debranche|"
+            r"selectionnez|selectionner|cliquez|glissez|veuillez|patienter|toutes|impossible|echec|echoue|"
+            r"introuvable|insuffisant|corrompu|corrompue|operation|peripherique|chargeur|cle|cles|disque|disques|"
+            r"secteur|secteurs|bloquee|bloque|termine|terminee|succes|attention|invalide|detecte|detectee|"
+            r"absent|absente|requis|requise|donnees|montage|demontage|monter|demonter|partition|partitions|"
+            r"pilote|pilotes|empreinte|hachage|calcul|acces|refuse|refusee|serveur|distant|distante|reponse|"
+            r"reseau|connexion|inconnu|inconnue|manquant|manquante|numerique|signature|securite|avertissement|"
+            r"administrateur|droits|privileges|fenetre|bouton|onglet|liste|propos|nom du|du volume|la cle|"
+            r"le disque|les donnees|un fichier|sur le|du moteur|du serveur|pendant la|non branchee)\b",
             re.I,
         )
         fr_single_word_re = re.compile(
-            r"\b(?:choisir|aucun|aucune|fichier|dossier|formatage|installer|supprimer|annuler|fermer|erreur|"
-            r"outils|apercu|restaurer|sauvegarder|effacer|introuvable|insuffisant|corrompu|peripherique|"
-            r"disque|invalide|absent|requis|donnees|attention|echec)\b",
+            r"\b(?:choisir|aucun|aucune|fichier|dossier|repertoire|formatage|installer|supprimer|annuler|"
+            r"fermer|erreur|outils|apercu|restaurer|sauvegarder|effacer|introuvable|insuffisant|corrompu|"
+            r"peripherique|disque|invalide|absent|requis|donnees|attention|echec|montage|demontage|"
+            r"demarrage|avertissement|administrateur|patienter|inconnu|inconnue|refuse|refusee|empreinte)\b",
             re.I,
         )
         tech_skip_re = re.compile(
@@ -316,10 +324,12 @@ class BootForgeI18nTests(unittest.TestCase):
         self.assertEqual(self._extract_hardcoded_french('def f():\n    """Docstring en français ignorée."""\n    return 1'), [])
 
     def test_untranslated_french_audit_ratchet(self):
-        """R3-7: Honest free-form AST ratchet across bootforge_ui/, bootforge_win/, and engine/.
+        """R4-6: Reproducible AST/regex ratchet across bootforge_ui/, bootforge_win/, and engine/ (including catalog.py).
 
-        Baseline measured on 81b6ff7 with this free-form scanner: bootforge_ui=100, bootforge_win=80, engine=258.
-        Round 3 ceilings strictly below 81b6ff7 in every directory so regressions (and 81b6ff7 itself) fail.
+        Scope: all .py files in bootforge_ui/, bootforge_win/, engine/, excluding ONLY engine/i18n.py (the translation
+        dictionary itself) and tests/. Heuristic covers lowercase+uppercase French accents and unaccented French lexicon.
+        Baseline measured on fa16c32: bootforge_ui=100, bootforge_win=75, engine=315 (including catalog.py).
+        Round 4 ceilings strictly below fa16c32 in every directory so fa16c32 and regressions both fail.
         """
         from pathlib import Path
 
@@ -328,12 +338,12 @@ class BootForgeI18nTests(unittest.TestCase):
         for folder in ("bootforge_ui", "bootforge_win", "engine"):
             total = 0
             for path in sorted((root / folder).rglob("*.py")):
-                if "tests" in path.parts or path.name in ("i18n.py", "catalog.py"):
+                if "tests" in path.parts or path.name == "i18n.py":
                     continue
                 total += len(self._extract_hardcoded_french(path.read_text(encoding="utf-8"), filename=str(path)))
             counts[folder] = total
 
-        ceilings = {"bootforge_ui": 92, "bootforge_win": 73, "engine": 256}
+        ceilings = {"bootforge_ui": 92, "bootforge_win": 73, "engine": 306}
         for folder, ceiling in ceilings.items():
             self.assertLessEqual(
                 counts[folder],

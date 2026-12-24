@@ -624,7 +624,18 @@ def copy_tree_with_progress(
     seen_case_entries: Dict[str, str] = {}
     total_bytes = 0
 
-    for root, dirs, files in os.walk(src_dir, followlinks=False):
+    def _on_walk_err(exc: OSError) -> None:
+        bad = getattr(exc, "filename", None) or str(src_dir)
+        try:
+            rel_bad = str(Path(bad).relative_to(src_dir))
+        except ValueError:
+            rel_bad = str(bad)
+        from engine.i18n import t as _t
+
+        skipped.append(rel_bad)
+        emit_log("warn", _t("copy_walk_err", path=rel_bad, err=exc))
+
+    for root, dirs, files in os.walk(src_dir, followlinks=False, onerror=_on_walk_err):
         rel_root = Path(root).relative_to(src_dir)
         kept_dirs: List[str] = []
         for d in dirs:
