@@ -622,7 +622,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             initial_result=self._latest_update_result,
             controller=self._proc,
             on_result_changed=self._sync_update_pill,
-            on_busy_change=self._on_busy_change,
+            on_busy_change=self._on_busy_changed,
         ).present(self)
 
     def refresh_devices(self, silent: bool = False) -> None:
