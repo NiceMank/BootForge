@@ -25,6 +25,7 @@ from engine.disk_utils import (
     plan_partition_layout,
     sanitize_volume_label,
     validate_paths_not_on_device,
+    build_device_identity,
     verify_device_identity,
 )
 from engine.iso_inspector import inspect_image
@@ -1232,6 +1233,10 @@ def execute_win_toolbox(
         compress = bool(job.get("compress_gz", False))
         if not output_path.endswith((".img", ".img.gz")):
             output_path += ".img.gz" if compress else ".img"
+        backup_expected = expected_id or build_device_identity(dev_info)
+        # Late revalidation immediately before reading source device
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, backup_expected, require_identity=False, allow_empty_serial=allow_empty_sn)
         total = dev_info.size_bytes
         from engine.proc_control import get_global_registry, write_backup_stream_atomic
 

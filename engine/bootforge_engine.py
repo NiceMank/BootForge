@@ -34,6 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from engine.disk_utils import (
     SafetyViolationError,
+    build_device_identity,
     check_system_dependencies,
     list_block_devices,
     plan_partition_layout,
@@ -1294,7 +1295,11 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         compress = bool(job.get("compress_gz", False))
         if not output_path.endswith((".img", ".img.gz")):
             output_path += ".img.gz" if compress else ".img"
+        backup_expected = expected_id or build_device_identity(dev_info)
         unmount_device_partitions(device_path)
+        # Late revalidation AFTER unmount, immediately before reading source device
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, backup_expected, require_identity=False, allow_empty_serial=allow_empty_sn)
         if shutil.which("blockdev"):
             run_cmd(["blockdev", "--flushbufs", device_path], check=False)
         total = dev_info.size_bytes
