@@ -191,6 +191,23 @@ def enable_linux_child_subreaper() -> bool:
         return False
 
 
+def is_linux_child_subreaper() -> bool:
+    """Return True if Linux PR_GET_CHILD_SUBREAPER is enabled on the current process."""
+    if os.name != "posix" or not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+
+        PR_GET_CHILD_SUBREAPER = 37
+        val = ctypes.c_int(0)
+        libc = ctypes.CDLL(None)
+        if libc.prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(val), 0, 0, 0) == 0:
+            return bool(val.value)
+        return False
+    except Exception:
+        return False
+
+
 def _read_proc_stat_fields(pid: int) -> Optional[tuple[str, int, int, str]]:
     """Read (state, ppid, pgid, starttime) from Linux /proc/<pid>/stat, or None if gone."""
     try:
@@ -250,6 +267,37 @@ def _list_linux_descendants(root_pid: int) -> List[tuple[int, int]]:
     return descendants
 
 
+def _reap_untracked_zombies(exclude_pids: Optional[set[int]] = None) -> int:
+    """Reap direct Linux zombie children (e.g. subreaper-reparented orphans) not in exclude_pids."""
+    if os.name != "posix" or not os.path.isdir("/proc"):
+        return 0
+    own_pid = os.getpid()
+    excluded = set(exclude_pids or ())
+    reaped = 0
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return 0
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid in excluded or pid == own_pid:
+            continue
+        fields = _read_proc_stat_fields(pid)
+        if fields is None:
+            continue
+        state, ppid, _pgid, _st = fields
+        if ppid == own_pid and state == "Z":
+            try:
+                got, _ = os.waitpid(pid, os.WNOHANG)
+                if got > 0:
+                    reaped += 1
+            except (ChildProcessError, OSError):
+                pass
+    return reaped
+
+
 def capture_linux_descendants(
     root_pids: Sequence[int],
     *,
@@ -258,13 +306,24 @@ def capture_linux_descendants(
     """Snapshot live Linux descendants of root_pids as {pid: (pgid, starttime)} BEFORE killing leaders."""
     if os.name != "posix" or not os.path.isdir("/proc"):
         return {}
+    own_pid = os.getpid()
     excluded = set(exclude_pids or ())
-    excluded.add(os.getpid())
+    excluded.add(own_pid)
     captured: Dict[int, tuple[int, Optional[str]]] = {}
+    scanned_roots: set[int] = set()
+    # If own_pid is requested, scanning it first covers all registered children in one /proc pass
+    ordered_roots: List[int] = []
+    if own_pid in root_pids:
+        ordered_roots.append(own_pid)
     for root in root_pids:
-        if root <= 0:
+        if root > 0 and root not in ordered_roots:
+            ordered_roots.append(root)
+    for root in ordered_roots:
+        if root in scanned_roots:
             continue
+        scanned_roots.add(root)
         for pid, pgid in _list_linux_descendants(root):
+            scanned_roots.add(pid)
             if pid in excluded or pid in captured:
                 continue
             fields = _read_proc_stat_fields(pid)
@@ -324,33 +383,42 @@ def terminate_untracked_descendants(
     *,
     force_kill_check: Optional[Any] = None,
     pre_captured: Optional[Dict[int, tuple[int, Optional[str]]]] = None,
+    exclude_pids: Optional[set[int]] = None,
 ) -> bool:
-    """Best-effort POSIX cleanup for direct/indirect descendants (including pre-captured setsid grandchildren)."""
+    """POSIX cleanup for direct/indirect descendants (including subreaper-reparented and pre-captured setsid orphans).
+
+    Returns True ONLY when no live non-excluded descendant remains; returns False if any survives.
+    """
     if os.name != "posix" or not os.path.isdir("/proc"):
         return True
     own_pid = os.getpid()
+    excluded = set(exclude_pids or ())
     try:
         own_pgid = os.getpgid(0)
     except OSError:
         own_pgid = -1
 
-    captured: Dict[int, tuple[int, Optional[str]]] = dict(pre_captured or {})
+    captured: Dict[int, tuple[int, Optional[str]]] = {
+        pid: meta for pid, meta in (pre_captured or {}).items() if pid not in excluded
+    }
 
     def _refresh() -> Dict[int, tuple[int, Optional[str]]]:
         nonlocal captured
-        fresh = capture_linux_descendants([own_pid])
+        fresh = capture_linux_descendants([own_pid], exclude_pids=excluded)
         for pid, meta in fresh.items():
             captured.setdefault(pid, meta)
         captured = _filter_alive_captured(captured, reap_specific=True)
         return captured
 
     if not _refresh():
+        _reap_untracked_zombies(exclude_pids=excluded)
         return True
 
     _signal_captured_descendants(captured, signal.SIGTERM, own_pgid)
     deadline = time.monotonic() + max(0.05, grace_sec)
     while time.monotonic() < deadline:
         if not _refresh():
+            _reap_untracked_zombies(exclude_pids=excluded)
             return True
         if force_kill_check is not None and force_kill_check():
             break
@@ -361,12 +429,15 @@ def terminate_untracked_descendants(
         kill_deadline = time.monotonic() + max(0.1, kill_wait_sec)
         while time.monotonic() < kill_deadline:
             if not _refresh():
+                _reap_untracked_zombies(exclude_pids=excluded)
                 return True
             # Re-signal any newly spawned descendant caught during kill wait
             _signal_captured_descendants(captured, signal.SIGKILL, own_pgid)
             time.sleep(0.025)
 
-    return not _refresh()
+    still_alive = _refresh()
+    _reap_untracked_zombies(exclude_pids=excluded)
+    return not still_alive
 
 
 def terminate_process_tree(
@@ -377,24 +448,45 @@ def terminate_process_tree(
     pgid: Optional[int] = None,
     job_handle: Optional[int] = None,
     force_kill_check: Optional[Any] = None,
+    exclude_sibling_pids: Optional[set[int]] = None,
 ) -> bool:
     """Terminate a process AND its entire group + captured Linux descendants (POSIX) or Job Object (Windows).
 
     On Linux/POSIX, descendants (including setsid grandchildren) are captured BEFORE signaling the leader so
-    reparented grandchildren cannot escape once the leader exits.
+    reparented grandchildren cannot escape once the leader exits. When the current process is a Linux child
+    subreaper and the leader has already exited, reparented non-sibling descendants of os.getpid() are also
+    captured and terminated so dead-leader setsid orphans cannot survive.
     """
     safe_pgid = _resolve_safe_pgid(proc, explicit_pgid=pgid)
     own_pgid = -1
+    subreaper_active = False
     if os.name == "posix":
         try:
             own_pgid = os.getpgid(0)
         except OSError:
             own_pgid = -1
+        subreaper_active = os.path.isdir("/proc") and is_linux_child_subreaper()
+
+    def _protected_sibling_tree() -> set[int]:
+        protected: set[int] = set(exclude_sibling_pids or ())
+        if _GLOBAL_REGISTRY is not None:
+            for p_other, _pg, _jh in list(_GLOBAL_REGISTRY._snapshot):
+                opid = getattr(p_other, "pid", 0)
+                if opid and opid != proc.pid and p_other.poll() is None:
+                    protected.add(opid)
+        if protected and os.name == "posix" and os.path.isdir("/proc"):
+            protected.update(capture_linux_descendants(list(protected)).keys())
+        protected.discard(proc.pid)
+        return protected
 
     # Capture descendants BEFORE signaling/killing the leader!
     captured_desc: Dict[int, tuple[int, Optional[str]]] = {}
     if os.name == "posix" and os.path.isdir("/proc") and proc.pid > 0:
         captured_desc = capture_linux_descendants([proc.pid], exclude_pids={proc.pid})
+        if subreaper_active and proc.poll() is not None:
+            protected = _protected_sibling_tree()
+            for pid, meta in capture_linux_descendants([os.getpid()], exclude_pids=protected | {proc.pid}).items():
+                captured_desc.setdefault(pid, meta)
 
     def _refresh_desc() -> Dict[int, tuple[int, Optional[str]]]:
         nonlocal captured_desc
@@ -402,6 +494,10 @@ def terminate_process_tree(
             return {}
         if proc.poll() is None and proc.pid > 0:
             for pid, meta in capture_linux_descendants([proc.pid], exclude_pids={proc.pid}).items():
+                captured_desc.setdefault(pid, meta)
+        elif subreaper_active:
+            protected = _protected_sibling_tree()
+            for pid, meta in capture_linux_descendants([os.getpid()], exclude_pids=protected | {proc.pid}).items():
                 captured_desc.setdefault(pid, meta)
         captured_desc = _filter_alive_captured(captured_desc, reap_specific=True)
         return captured_desc
@@ -416,6 +512,8 @@ def terminate_process_tree(
         return leader_done
 
     if _is_group_done():
+        if subreaper_active:
+            _reap_untracked_zombies(exclude_pids=_protected_sibling_tree())
         return True
 
     def _signal_posix(sig: int) -> None:
@@ -450,6 +548,8 @@ def terminate_process_tree(
     deadline = time.monotonic() + max(0.05, grace_sec)
     while time.monotonic() < deadline:
         if _is_group_done():
+            if subreaper_active:
+                _reap_untracked_zombies(exclude_pids=_protected_sibling_tree())
             return True
         if force_kill_check is not None and force_kill_check():
             break
@@ -477,12 +577,17 @@ def terminate_process_tree(
             except subprocess.TimeoutExpired:
                 pass
         if _is_group_done():
+            if subreaper_active:
+                _reap_untracked_zombies(exclude_pids=_protected_sibling_tree())
             return True
         if os.name == "posix" and captured_desc:
             _signal_captured_descendants(captured_desc, signal.SIGKILL, own_pgid)
         time.sleep(0.025)
 
-    return _is_group_done()
+    done = _is_group_done()
+    if subreaper_active:
+        _reap_untracked_zombies(exclude_pids=_protected_sibling_tree())
+    return done
 
 
 class CancelChannel:
@@ -667,12 +772,14 @@ class ProcessRegistry:
         else:
             # Lock held by another thread (or interrupted caller): fall back to atomic snapshot without deadlocking
             entries = list(self._snapshot)
+        leader_pids = [p.pid for p, _pg, _jh in entries if getattr(p, "pid", 0) and p.pid > 0]
+        leader_set = set(leader_pids)
         pre_captured: Dict[int, tuple[int, Optional[str]]] = {}
-        if os.name == "posix" and os.path.isdir("/proc") and entries:
-            leader_pids = [p.pid for p, _pg, _jh in entries if getattr(p, "pid", 0) and p.pid > 0]
-            pre_captured = capture_linux_descendants(leader_pids, exclude_pids=set(leader_pids))
+        if os.name == "posix" and os.path.isdir("/proc"):
+            pre_captured = capture_linux_descendants([os.getpid(), *leader_pids], exclude_pids=leader_set)
         all_dead = True
         for p, pg, jh in entries:
+            siblings = leader_set - {getattr(p, "pid", 0)}
             if not terminate_process_tree(
                 p,
                 grace_sec=grace_sec,
@@ -680,9 +787,11 @@ class ProcessRegistry:
                 pgid=pg,
                 job_handle=jh,
                 force_kill_check=lambda: self._force_kill,
+                exclude_sibling_pids=siblings,
             ):
                 all_dead = False
-        if pre_captured:
+        # Always sweep/terminate untracked & subreaper-reparented descendants even if entries or pre_captured was empty
+        if os.name == "posix" and os.path.isdir("/proc"):
             if not terminate_untracked_descendants(
                 grace_sec=min(grace_sec, 0.35),
                 kill_wait_sec=kill_wait_sec,
