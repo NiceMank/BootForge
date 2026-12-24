@@ -769,10 +769,12 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         emit_progress(100, "done", "Simulation (dry-run) validée sans écriture.")
         return
 
-    # Late revalidation right before unmount/wipe (after ISO inspection)
+    # Revalidate before unmount (do not unmount a swapped drive) AND after unmount (catch swap during unmount)
     dev_info = validate_target_device(device_path)
     verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
     unmount_device_partitions(device_path)
+    dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     # Mode DD Raw (hybride Linux / .img / .img.gz / .img.xz)
     if write_mode == "dd":
@@ -1018,10 +1020,12 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         ventoy_dir = find_cached_ventoy_dir() or download_and_extract_ventoy(
             progress_cb=lambda p, m: emit_progress(4 + p * 0.12, "ventoy-fetch", m)
         )
-        # Late revalidation right before destructive Ventoy2Disk.sh (after potentially long download)
         dev_info = validate_target_device(device_path)
         verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        # Late revalidation AFTER unmount, immediately before destructive Ventoy2Disk.sh
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(18, "ventoy-disk", f"Exécution de Ventoy2Disk ({action}) sur {device_path}...")
 
         cmd = ["bash", str(ventoy_dir / "Ventoy2Disk.sh")]
@@ -1055,6 +1059,10 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
 
         if shutil.which("udevadm"):
             run_cmd(["udevadm", "settle"], check=False)
+
+    # Revalidate identity before mounting / mutating Phase 2 (covers post-Ventoy2Disk and ventoy_apply)
+    dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     # Mount Ventoy data partition (partition 1) to write configs, persistence, scripts, ISOs
     data_part = resolve_partition_node(device_path, 1)
@@ -1091,10 +1099,9 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
             emit_log_fn=emit_log,
         )
 
-        # Late revalidation right before mutating the mounted Ventoy partition
-        if action == "ventoy_apply":
-            dev_info = validate_target_device(device_path)
-            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+        # Late revalidation right before mutating the mounted Ventoy partition (all actions: install, update, apply)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
         vdir.mkdir(parents=True, exist_ok=True)
 
@@ -1199,6 +1206,8 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         dev_info = validate_target_device(device_path)
         verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(15, "wipe", f"Effacement des tables et signatures sur {device_path}...")
         run_cmd(["wipefs", "-a", device_path])
         run_cmd(["parted", "-s", device_path, "mklabel", "gpt" if scheme == "gpt" else "msdos"])
@@ -1224,6 +1233,9 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
             dev_info = validate_target_device(device_path)
             verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        if destructive:
+            dev_info = validate_target_device(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         _check_cancelled()
         emit_progress(5, "badblocks", f"Analyse de surface {'écriture/lecture' if destructive else 'lecture seule'} sur {device_path}...")
         cmd = ["badblocks", "-s", "-v", "-b", "4096"]
@@ -1301,6 +1313,8 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         dev_info = validate_target_device(device_path)
         verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(5, "wipe", f"Effacement des signatures sur {device_path}...")
         run_cmd(["wipefs", "-a", device_path])
         emit_progress(10, "restore", "Restauration de l'image disque vers la clé USB...")

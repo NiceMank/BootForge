@@ -1014,6 +1014,10 @@ def execute_win_ventoy(
             raise RuntimeError(f"Erreur Ventoy2Disk.exe ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
         time.sleep(1.5)
 
+    # Revalidate identity before querying/assigning drive letters (covers post-Ventoy2Disk and ventoy_apply)
+    dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+
     parts = _get_disk_partitions_win(disk_num)
     data_part = next((p for p in parts if str(p.get("Label") or "").upper() != "VTOYEFI"), parts[0] if parts else None)
     if not data_part:
@@ -1044,10 +1048,9 @@ def execute_win_ventoy(
         emit_log_fn=emit_log,
     )
 
-    # Late revalidation right before mutating the Ventoy partition
-    if action == "ventoy_apply":
-        dev_info, disk_num = validate_windows_target(device_path)
-        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+    # Late revalidation right before mutating the Ventoy partition (all actions: install, update, apply)
+    dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     vdir.mkdir(parents=True, exist_ok=True)
 
