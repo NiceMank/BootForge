@@ -46,6 +46,8 @@ from engine.iso_inspector import compute_hashes, inspect_image
 from engine.net_security import GITHUB_ALLOWED_HOSTS, download_https_atomic
 import atexit as _atexit
 from engine.proc_control import (
+    capture_linux_descendants,
+    enable_linux_child_subreaper,
     get_global_registry,
     is_cancel_file_triggered,
     popen_new_group_kwargs,
@@ -76,24 +78,37 @@ _STOP_WAKE_W: Optional[int] = None
 _STOP_REAPER_STARTED = False
 _STOP_CLEANUP_ACTIVE = False
 _STOP_CLEANUP_DONE = False
+_STOP_CLEANUP_OWNER: Optional[int] = None
+_STOP_CLEANUP_DONE_EVENT = threading.Event()
 
 
 def _reap_all_children_on_stop(grace_sec: float = 0.8, kill_wait_sec: float = 2.0) -> None:
-    """Synchronously terminate all registered child groups and untracked POSIX descendants before exit."""
-    global _STOP_CLEANUP_ACTIVE, _STOP_CLEANUP_DONE
+    """Synchronously capture descendants BEFORE killing leaders, then stop all registered groups and descendants."""
+    global _STOP_CLEANUP_ACTIVE, _STOP_CLEANUP_DONE, _STOP_CLEANUP_OWNER
+    cur_tid = threading.get_ident()
     if _STOP_CLEANUP_ACTIVE:
+        if _STOP_CLEANUP_OWNER != cur_tid:
+            _STOP_CLEANUP_DONE_EVENT.wait(timeout=grace_sec + kill_wait_sec + 1.5)
         return
     _STOP_CLEANUP_ACTIVE = True
+    _STOP_CLEANUP_OWNER = cur_tid
+    _STOP_CLEANUP_DONE_EVENT.clear()
     try:
+        # Capture the entire descendant tree BEFORE terminating registered leaders so setsid
+        # grandchildren cannot escape by reparenting to PID 1 once their leader exits.
+        pre_captured = capture_linux_descendants([os.getpid()])
         _PROC_REGISTRY.terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
         terminate_untracked_descendants(
             grace_sec=min(grace_sec, 0.35),
             kill_wait_sec=kill_wait_sec,
             force_kill_check=lambda: _PROC_REGISTRY._force_kill,
+            pre_captured=pre_captured,
         )
         _STOP_CLEANUP_DONE = True
     finally:
+        _STOP_CLEANUP_OWNER = None
         _STOP_CLEANUP_ACTIVE = False
+        _STOP_CLEANUP_DONE_EVENT.set()
 
 
 def _atexit_reap_on_stop() -> None:
@@ -108,6 +123,7 @@ def _ensure_stop_reaper() -> None:
     global _STOP_WAKE_R, _STOP_WAKE_W, _STOP_REAPER_STARTED
     if _STOP_REAPER_STARTED or os.name != "posix":
         return
+    enable_linux_child_subreaper()
     try:
         r_fd, w_fd = os.pipe()
         os.set_blocking(r_fd, False)
@@ -128,7 +144,7 @@ def _ensure_stop_reaper() -> None:
                         os.read(_STOP_WAKE_R, 64)
                     except OSError:
                         pass
-                    _PROC_REGISTRY.terminate_all(grace_sec=0.8, kill_wait_sec=2.0)
+                    _reap_all_children_on_stop(grace_sec=0.8, kill_wait_sec=2.0)
                     return
             except OSError:
                 return
