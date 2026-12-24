@@ -213,6 +213,10 @@ class Phase2RegressionTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # updater.py & sign_release.py Phase 2 regressions
     # ------------------------------------------------------------------
+    @unittest.skipUnless(
+        __import__("engine.tests._guards", fromlist=["has_cryptography"]).has_cryptography(),
+        "Paquet cryptography requis",
+    )
     def test_updater_raw_sig_whitespace_small_order_url_spoof_and_install_flags(self) -> None:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -327,6 +331,10 @@ class Phase2RegressionTests(unittest.TestCase):
             updater.apply_downloaded_update(exe_p, upd_win, runner=seen_win.append)
             self.assertEqual(seen_win[0], [str(exe_p.resolve()), "/S"])
 
+    @unittest.skipUnless(
+        __import__("engine.tests._guards", fromlist=["has_cryptography"]).has_cryptography(),
+        "Paquet cryptography requis",
+    )
     def test_sign_release_keygen_safety_and_require_signature(self) -> None:
         sign_release = _load_sign_release()
 
@@ -716,8 +724,8 @@ class Phase2RegressionTests(unittest.TestCase):
     def test_qemu_preview_command_uses_pflash_for_split_ovmf_code(self) -> None:
         try:
             from bootforge_ui.backend import build_qemu_preview_command
-        except ImportError:
-            self.skipTest("GTK GI runtime absent (Windows CI)")
+        except Exception as exc:
+            self.skipTest(f"GTK GI runtime indisponible : {exc}")
 
         cmd_4m, is_uefi_4m = build_qemu_preview_command(
             "/dev/sdb",

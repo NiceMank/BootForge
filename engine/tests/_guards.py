@@ -32,3 +32,25 @@ def has_gtk4_adw() -> bool:
         return True
     except Exception:
         return False
+
+
+def has_cryptography() -> bool:
+    """Return True only when the optional cryptography package (Ed25519) loads cleanly."""
+    try:
+        from cryptography.hazmat.primitives import serialization  # noqa: F401
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def symlink_or_skip(test_case: object, src: object, dst: object) -> None:
+    """Create a symlink or skip the test cleanly when host privileges disallow symlinks (e.g. Windows CI)."""
+    try:
+        os.symlink(src, dst)  # type: ignore[arg-type]
+    except (OSError, NotImplementedError) as exc:
+        skip_fn = getattr(test_case, "skipTest", None)
+        if callable(skip_fn):
+            skip_fn(f"os.symlink indisponible dans cet environnement : {exc}")
+        raise

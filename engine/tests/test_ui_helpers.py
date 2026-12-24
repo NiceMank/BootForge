@@ -95,7 +95,9 @@ class BootForgeUIHelpersTests(unittest.TestCase):
             (src / "install.wim").write_text("skip-me", encoding="utf-8")
             secret = Path(tmp) / "secret.txt"
             secret.write_text("do-not-copy", encoding="utf-8")
-            os.symlink(secret, src / "link.txt")
+            from engine.tests._guards import symlink_or_skip
+
+            symlink_or_skip(self, secret, src / "link.txt")
 
             copy_tree_with_progress(src, dst, 0.0, 100.0, exclude_path=(src / "install.wim"))
             self.assertTrue((dst / "keep.txt").is_file())

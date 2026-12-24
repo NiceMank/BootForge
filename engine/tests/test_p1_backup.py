@@ -49,12 +49,9 @@ class BackupSafetyTests(unittest.TestCase):
 
             out_img = Path(td) / "backup.img"
             planted_link = Path(td) / f".{out_img.name}.part"
-            try:
-                os.symlink(canary, planted_link)
-            except OSError as exc:
-                if os.name != "posix":
-                    self.skipTest(f"os.symlink indisponible sans privilège Windows : {exc}")
-                raise
+            from engine.tests._guards import is_posix, symlink_or_skip
+
+            symlink_or_skip(self, canary, planted_link)
 
             dev = _fake_dev(str(src), len(payload))
             job = {"action": "usb_backup_img", "device": str(src), "output_path": str(out_img), "compress_gz": False}
@@ -78,8 +75,9 @@ class BackupSafetyTests(unittest.TestCase):
 
             self.assertEqual(canary.read_text(encoding="utf-8"), "DO_NOT_TOUCH", "Symlink target MUST stay intact!")
             self.assertEqual(out_img.read_bytes(), payload)
-            mode = os.stat(out_img).st_mode & 0o777
-            self.assertEqual(mode, 0o600, f"Backup file permissions must be 0o600, got {oct(mode)}")
+            if is_posix():
+                mode = os.stat(out_img).st_mode & 0o777
+                self.assertEqual(mode, 0o600, f"Backup file permissions must be 0o600, got {oct(mode)}")
 
     def test_linux_backup_ignores_planted_part_symlink(self) -> None:
         self._assert_symlink_not_overwritten(bootforge_engine.execute_toolbox_operation, is_win=False)
