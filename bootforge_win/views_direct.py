@@ -56,6 +56,7 @@ class DirectFlashWinView(QWidget):
         self._simple_mode = True
         self._iso_path = ""
         self._iso_info: Optional[Dict[str, Any]] = None
+        self._iso_gen = 0
         self._driver_dir = ""
         self._syncing = False
 
@@ -109,11 +110,11 @@ class DirectFlashWinView(QWidget):
         ci_lay.setContentsMargins(14, 14, 14, 14)
         ci_lay.setSpacing(10)
 
-        self._lbl_iso_title = QLabel("1. Choisir le système à mettre sur la clé")
+        self._lbl_iso_title = QLabel(t("ui_003"))
         self._lbl_iso_title.setObjectName("GroupTitle")
         ci_lay.addWidget(self._lbl_iso_title)
 
-        self._lbl_iso_desc = QLabel("Sélectionnez le fichier .iso ou .img que vous avez téléchargé.")
+        self._lbl_iso_desc = QLabel(t("ui_114"))
         self._lbl_iso_desc.setObjectName("GroupSub")
         ci_lay.addWidget(self._lbl_iso_desc)
 
@@ -135,11 +136,11 @@ class DirectFlashWinView(QWidget):
         lbl_icon.setPixmap(make_vector_pixmap("disc", color="#3B82F6", size=22))
         dz_lay.addWidget(lbl_icon)
 
-        self._lbl_drop = QLabel("Glissez un fichier .iso ou .img ici, ou cliquez sur Choisir")
+        self._lbl_drop = QLabel(t("ui_071"))
         self._lbl_drop.setWordWrap(True)
         dz_lay.addWidget(self._lbl_drop, 1)
 
-        btn_browse = QPushButton("Choisir...")
+        btn_browse = QPushButton(t("ui_035"))
         btn_browse.setObjectName("PrimaryBtn")
         btn_browse.clicked.connect(self._browse_iso)
         dz_lay.addWidget(btn_browse)
@@ -151,10 +152,10 @@ class DirectFlashWinView(QWidget):
         ip_lay.setContentsMargins(0, 0, 0, 0)
         ip_lay.setSpacing(8)
         self._txt_iso_path = QLineEdit()
-        self._txt_iso_path.setPlaceholderText("Chemin complet du fichier ISO...")
+        self._txt_iso_path.setPlaceholderText(t("ui_031"))
         self._txt_iso_path.textChanged.connect(self._on_iso_text_changed)
         ip_lay.addWidget(self._txt_iso_path, 1)
-        btn_analyze = QPushButton("Analyser")
+        btn_analyze = QPushButton(t("direct_btn_analyze"))
         btn_analyze.clicked.connect(lambda: self.inspect_iso_path(self._txt_iso_path.text().strip()))
         ip_lay.addWidget(btn_analyze)
         ci_lay.addWidget(self._iso_path_row)
@@ -165,15 +166,15 @@ class DirectFlashWinView(QWidget):
         rd_lay = QHBoxLayout(self._row_detected)
         rd_lay.setContentsMargins(10, 8, 10, 8)
         rd_lay.setSpacing(8)
-        self._lbl_detected_name = QLabel("Aucun fichier choisi pour l'instant")
+        self._lbl_detected_name = QLabel(t("ui_023"))
         self._lbl_detected_name.setObjectName("Muted")
         rd_lay.addWidget(self._lbl_detected_name, 1)
-        self._lbl_detected_badge = QLabel("En attente")
+        self._lbl_detected_badge = QLabel(t("ui_056"))
         self._lbl_detected_badge.setObjectName("MonoLabel")
         rd_lay.addWidget(self._lbl_detected_badge)
         ci_lay.addWidget(self._row_detected)
 
-        self._lbl_boot_note = QLabel("Amorce UEFI / BIOS détectée automatiquement")
+        self._lbl_boot_note = QLabel(t("ui_014"))
         self._lbl_boot_note.setObjectName("Muted")
         ci_lay.addWidget(self._lbl_boot_note)
         l_lay.addWidget(self._card_iso)
@@ -184,15 +185,15 @@ class DirectFlashWinView(QWidget):
         cd_lay = QVBoxLayout(self._card_drv)
         cd_lay.setContentsMargins(14, 14, 14, 14)
         cd_lay.setSpacing(8)
-        lbl_drv_title = QLabel("Pilotes Windows supplémentaires ($WinPEDriver$)")
+        lbl_drv_title = QLabel(t("ui_103"))
         lbl_drv_title.setObjectName("GroupTitle")
         cd_lay.addWidget(lbl_drv_title)
         cd_lay.addWidget(QLabel("Optionnel : injecte des pilotes NVMe / RAID / Wi-Fi dans le programme d'installation."))
         h_drv = QHBoxLayout()
-        self._lbl_drv_path = QLabel("Aucun dossier sélectionné")
+        self._lbl_drv_path = QLabel(t("ui_022"))
         self._lbl_drv_path.setObjectName("Muted")
         h_drv.addWidget(self._lbl_drv_path, 1)
-        btn_pick_drv = QPushButton("Parcourir...")
+        btn_pick_drv = QPushButton(t("direct_browse_btn_adv"))
         btn_pick_drv.clicked.connect(self._browse_drivers)
         h_drv.addWidget(btn_pick_drv)
         cd_lay.addLayout(h_drv)
@@ -214,11 +215,11 @@ class DirectFlashWinView(QWidget):
         cf_lay.setContentsMargins(14, 14, 14, 14)
         cf_lay.setSpacing(10)
 
-        self._lbl_fmt_title = QLabel("2. Réglages de la clé")
+        self._lbl_fmt_title = QLabel(t("ui_004"))
         self._lbl_fmt_title.setObjectName("GroupTitle")
         cf_lay.addWidget(self._lbl_fmt_title)
 
-        self._lbl_fmt_desc = QLabel("Les options techniques sont choisies automatiquement selon votre fichier.")
+        self._lbl_fmt_desc = QLabel(t("ui_081"))
         self._lbl_fmt_desc.setObjectName("GroupSub")
         cf_lay.addWidget(self._lbl_fmt_desc)
 
@@ -226,7 +227,7 @@ class DirectFlashWinView(QWidget):
         self._row_write_mode = QWidget()
         wm_lay = QHBoxLayout(self._row_write_mode)
         wm_lay.setContentsMargins(0, 0, 0, 0)
-        wm_lay.addWidget(QLabel("Mode d'écriture :"))
+        wm_lay.addWidget(QLabel(t("ui_084")))
         self._cmb_write = QComboBox()
         self._write_modes = ["iso", "dd"]
         self._cmb_write.addItems(["ISO (Extraction Rufus)", "DD (Copie bloc par bloc)"])
@@ -238,7 +239,7 @@ class DirectFlashWinView(QWidget):
         self._row_scheme = QWidget()
         sc_lay = QHBoxLayout(self._row_scheme)
         sc_lay.setContentsMargins(0, 0, 0, 0)
-        sc_lay.addWidget(QLabel("Schéma de partition :"))
+        sc_lay.addWidget(QLabel(t("direct_scheme_label")))
         self._cmb_scheme = QComboBox()
         self._schemes = ["gpt", "mbr"]
         self._cmb_scheme.addItems(["GPT (UEFI moderne)", "MBR (BIOS hérité / UEFI-CSM)"])
@@ -250,7 +251,7 @@ class DirectFlashWinView(QWidget):
         self._row_fs = QWidget()
         fs_lay = QHBoxLayout(self._row_fs)
         fs_lay.setContentsMargins(0, 0, 0, 0)
-        fs_lay.addWidget(QLabel("Système de fichiers :"))
+        fs_lay.addWidget(QLabel(t("direct_fs_label")))
         self._cmb_fs = QComboBox()
         self._filesystems = ["ntfs", "fat32", "exfat"]
         self._cmb_fs.addItems(["NTFS (+ UEFI:NTFS)", "FAT32 (WIM split automatique)", "exFAT (+ UEFI:NTFS)"])
@@ -260,7 +261,7 @@ class DirectFlashWinView(QWidget):
 
         # Volume Label
         h_lbl = QHBoxLayout()
-        self._lbl_name_tag = QLabel("Nom de la clé :")
+        self._lbl_name_tag = QLabel(t("ui_086"))
         h_lbl.addWidget(self._lbl_name_tag)
         self._txt_label = QLineEdit("BOOTFORGE")
         self._txt_label.textChanged.connect(self._update_label_preview)
@@ -268,7 +269,7 @@ class DirectFlashWinView(QWidget):
         cf_lay.addLayout(h_lbl)
 
         # Quick format checkbox
-        self._chk_quick = QCheckBox("Formatage rapide")
+        self._chk_quick = QCheckBox(t("ui_070"))
         self._chk_quick.setChecked(True)
         cf_lay.addWidget(self._chk_quick)
         r_lay.addWidget(self._card_fmt)
@@ -280,11 +281,11 @@ class DirectFlashWinView(QWidget):
         cw_lay.setContentsMargins(14, 14, 14, 14)
         cw_lay.setSpacing(8)
 
-        lbl_w_title = QLabel("Options Windows 11")
+        lbl_w_title = QLabel(t("direct_s_win_title"))
         lbl_w_title.setObjectName("GroupTitle")
         cw_lay.addWidget(lbl_w_title)
 
-        self._chk_win_simple = QCheckBox("Installer Windows 11 sans blocage matériel (TPM, Secure Boot, compte en ligne)")
+        self._chk_win_simple = QCheckBox(t("ui_076"))
         self._chk_win_simple.setChecked(True)
         self._chk_win_simple.toggled.connect(self._on_simple_win_toggled)
         cw_lay.addWidget(self._chk_win_simple)
@@ -293,9 +294,9 @@ class DirectFlashWinView(QWidget):
         self._row_win_adv = QWidget()
         wa_lay = QHBoxLayout(self._row_win_adv)
         wa_lay.setContentsMargins(0, 0, 0, 0)
-        self._lbl_win_count = QLabel("6 options actives (autounattend.xml)")
+        self._lbl_win_count = QLabel(t("ui_005"))
         wa_lay.addWidget(self._lbl_win_count, 1)
-        btn_cfg_win = QPushButton("Personnaliser XML...")
+        btn_cfg_win = QPushButton(t("ui_102"))
         btn_cfg_win.clicked.connect(self._open_win_tweaks_dialog)
         wa_lay.addWidget(btn_cfg_win)
         cw_lay.addWidget(self._row_win_adv)
@@ -308,7 +309,7 @@ class DirectFlashWinView(QWidget):
         tip_ic.setPixmap(make_vector_pixmap("bulb", color="#F59E0B", size=15))
         tip_ic.setFixedSize(16, 16)
         tip_row.addWidget(tip_ic)
-        self._lbl_win_tip = QLabel("Astuce : débranchez vos autres disques externes pendant l'installation Windows.")
+        self._lbl_win_tip = QLabel(t("ui_017"))
         self._lbl_win_tip.setObjectName("Muted")
         self._lbl_win_tip.setWordWrap(True)
         tip_row.addWidget(self._lbl_win_tip, 1)
@@ -322,12 +323,12 @@ class DirectFlashWinView(QWidget):
         cp_lay.setContentsMargins(14, 14, 14, 14)
         cp_lay.setSpacing(8)
 
-        lbl_p_title = QLabel("Conserver vos données personnelles (Linux Live)")
+        lbl_p_title = QLabel(t("ui_038"))
         lbl_p_title.setObjectName("GroupTitle")
         cp_lay.addWidget(lbl_p_title)
 
         h_sp = QHBoxLayout()
-        h_sp.addWidget(QLabel("Espace de sauvegarde persistant (Go) :"))
+        h_sp.addWidget(QLabel(t("ui_058")))
         self._spin_persist = QSpinBox()
         self._spin_persist.setRange(0, 64)
         self._spin_persist.setValue(0)
@@ -359,11 +360,11 @@ class DirectFlashWinView(QWidget):
         self._lbl_action_hint.setObjectName("Muted")
         h_foot.addWidget(self._lbl_action_hint, 1)
 
-        self._btn_dry = QPushButton("Simuler (dry-run)")
+        self._btn_dry = QPushButton(t("direct_btn_dry"))
         self._btn_dry.clicked.connect(lambda: self._trigger_flash(dry_run=True))
         h_foot.addWidget(self._btn_dry)
 
-        self._btn_flash = QPushButton("Créer la clé démarrable")
+        self._btn_flash = QPushButton(t("ui_041"))
         self._btn_flash.setObjectName("PrimaryBtn")
         self._btn_flash.clicked.connect(lambda: self._trigger_flash(dry_run=False))
         h_foot.addWidget(self._btn_flash)
@@ -448,28 +449,40 @@ class DirectFlashWinView(QWidget):
             self._lbl_drv_path.setText(d)
 
     def _on_iso_text_changed(self, text: str) -> None:
-        self._iso_path = text.strip()
+        new_path = text.strip()
+        if new_path != self._iso_path:
+            self._iso_gen += 1
+            self._iso_path = new_path
+            self._iso_info = None
+            self._lbl_detected_badge.setText(t("ui_056"))
         self.sync_sensitivity()
 
     def inspect_iso_path(self, path: str) -> None:
         if not path or not os.path.isfile(path):
             return
+        self._iso_gen += 1
+        req_gen = self._iso_gen
         self._iso_path = path
-        self._lbl_detected_name.setText("Analyse du fichier en cours...")
+        self._iso_info = None
+        self._lbl_detected_name.setText(t("ui_015"))
         self._on_log("info", f"Analyse de l'image : {path}")
 
         def _do() -> Dict[str, Any]:
             return inspect_image(path)
 
         def _ok(info: Dict[str, Any]) -> None:
+            if req_gen != self._iso_gen or self._iso_path != path:
+                return
             self._iso_info = info
             self._apply_iso_recommendations(info)
             self._on_log("info", f"Image inspectée : {info.get('filename')} ({info.get('os_label')}, {format_bytes(info.get('size_bytes', 0))})")
 
         def _err(msg: str) -> None:
+            if req_gen != self._iso_gen or self._iso_path != path:
+                return
             self._iso_info = None
             self._lbl_detected_name.setText(f"Impossible de lire ce fichier : {msg}")
-            self._lbl_detected_badge.setText("Erreur")
+            self._lbl_detected_badge.setText(t("ui_057"))
             self._on_toast(f"Erreur image : {msg}")
             self._sync_ui_state()
 
@@ -578,7 +591,7 @@ class DirectFlashWinView(QWidget):
             uefi_ntfs=(fs in ("ntfs", "exfat")),
         )
         badge = "DD RAW" if write_mode == "dd" else f"{scheme.upper()} · UEFI"
-        self._part_map.set_layout(segs, title="Partitions prévues sur la clé USB", badge=badge)
+        self._part_map.set_layout(segs, title=t("ui_097"), badge=badge)
 
     def _on_simple_win_toggled(self, checked: bool) -> None:
         self._win_tweaks["enabled"] = checked
@@ -592,7 +605,7 @@ class DirectFlashWinView(QWidget):
         def _applied(opts: Dict[str, Any]) -> None:
             self._win_tweaks = opts
             self._chk_win_simple.setChecked(bool(opts.get("enabled", True)))
-            self._on_toast("Options Windows (autounattend.xml) mises à jour.")
+            self._on_toast(t("ui_091"))
 
         dlg = WinTweaksDialog(self._win_tweaks, _applied, self)
         dlg.exec()
@@ -608,13 +621,13 @@ class DirectFlashWinView(QWidget):
         self._btn_flash.setEnabled(can_run)
 
         if busy:
-            self._lbl_action_hint.setText("Opération en cours, veuillez patienter...")
+            self._lbl_action_hint.setText(t("ui_092"))
         elif not dev:
             self._lbl_action_hint.setText("Branchez une clé USB pour commencer." if self._simple_mode else "Sélectionnez une clé USB cible ci-dessus.")
         elif dev.get("is_system_disk"):
-            self._lbl_action_hint.setText("Disque système protégé : écriture bloquée.")
+            self._lbl_action_hint.setText(t("ui_044"))
         elif not iso_ok:
-            self._lbl_action_hint.setText("Sélectionnez un fichier .iso ou .img à l'étape 1.")
+            self._lbl_action_hint.setText(t("ui_115"))
         else:
             fname = os.path.basename(self._iso_path)
             if self._simple_mode:
@@ -647,24 +660,43 @@ class DirectFlashWinView(QWidget):
         }
 
     def _trigger_flash(self, dry_run: bool) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
         dev = self._get_device()
         if not dev or dev.get("is_system_disk"):
             return
         if not self._iso_path or not os.path.isfile(self._iso_path):
-            self._on_toast("Fichier image introuvable.")
+            self._on_toast(t("ui_063"))
             return
 
+        expected_id = build_device_identity(dev)
         job = self._build_job()
+        job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = False
         if dry_run:
             self._on_start_job(job, True)
             return
+
+        def _confirm_and_start() -> None:
+            cur_dev = self._get_device()
+            if not cur_dev:
+                self._on_toast(t("device_swapped_error"))
+                return
+            allow_empty_sn = not bool(expected_id.get("serial"))
+            job["allow_empty_serial"] = allow_empty_sn
+            try:
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+            except Exception:
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
 
         op_title = "Création de clé USB démarrable" if self._simple_mode else f"Flash direct ({job['write_mode'].upper()} · {job['scheme'].upper()} · {job['filesystem'].upper()})"
         dlg = ConfirmDestroyDialog(
             device=dev,
             operation_title=op_title,
             detail_msg=f"Fichier à installer : {os.path.basename(self._iso_path)}",
-            on_confirmed=lambda: self._on_start_job(job, False),
+            on_confirmed=_confirm_and_start,
             simple_mode=self._simple_mode,
             parent=self,
         )

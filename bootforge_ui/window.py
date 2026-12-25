@@ -63,6 +63,11 @@ class BootForgeWindow(Adw.ApplicationWindow):
         self._mode_updating = False
         self._latest_update_result: Optional[UpdateCheckResult] = None
         self._hotplug_timer_id = 0
+        self._refresh_gen = 0
+        self._refresh_in_flight = False
+        self._refresh_pending = False
+        self._deferred_hotplug_refresh = False
+        self._job_copy_warnings = 0
         self._allow_close_now = False
 
         prefs = load_prefs()
@@ -201,7 +206,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_toast=self.show_toast,
             on_layout_changed=lambda: None,
         )
-        self._page_direct = self._stack.add_titled(self._view_direct, "direct", "Créer une clé")
+        self._page_direct = self._stack.add_titled(self._view_direct, "direct", t("nav_direct_simple"))
         self._page_direct.set_icon_name("media-optical-symbolic")
 
         self._view_ventoy = MultiBootView(
@@ -211,7 +216,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_log=self.append_log,
             on_toast=self.show_toast,
         )
-        self._page_ventoy = self._stack.add_titled(self._view_ventoy, "ventoy", "Multi-systèmes")
+        self._page_ventoy = self._stack.add_titled(self._view_ventoy, "ventoy", t("nav_ventoy_simple"))
         self._page_ventoy.set_icon_name("drive-multidisk-symbolic")
 
         self._view_toolbox = ToolboxView(
@@ -223,7 +228,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_toast=self.show_toast,
             on_busy_change=self._on_busy_changed,
         )
-        self._page_toolbox = self._stack.add_titled(self._view_toolbox, "toolbox", "Réparer & Vérifier")
+        self._page_toolbox = self._stack.add_titled(self._view_toolbox, "toolbox", t("nav_toolbox_simple"))
         self._page_toolbox.set_icon_name("applications-system-symbolic")
 
         self._view_catalog = CatalogView(
@@ -235,7 +240,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             on_use_in_direct=self._jump_to_direct_with_iso,
             on_use_in_ventoy=self._jump_to_ventoy_with_iso,
         )
-        self._page_catalog = self._stack.add_titled(self._view_catalog, "catalog", "Télécharger un OS")
+        self._page_catalog = self._stack.add_titled(self._view_catalog, "catalog", t("nav_catalog_simple"))
         self._page_catalog.set_icon_name("folder-download-symbolic")
 
         self._toast_overlay.set_child(self._stack)
@@ -374,6 +379,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
 
     def _on_hotplug_event(self, *_args: Any) -> None:
         if self._proc.is_busy():
+            self._deferred_hotplug_refresh = True
             return
         if self._hotplug_timer_id:
             GLib.source_remove(self._hotplug_timer_id)
@@ -421,9 +427,12 @@ class BootForgeWindow(Adw.ApplicationWindow):
 
         def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
             if resp == "quit":
-                self._proc.cancel()
-                self._allow_close_now = True
-                self.close()
+                stopped = self._proc.cancel_and_wait(grace_sec=1.5, kill_wait_sec=2.0, thread_timeout_sec=6.0)
+                if stopped:
+                    self._allow_close_now = True
+                    self.close()
+                else:
+                    self.show_toast(t("app_job_busy"))
 
         dlg.connect("response", _on_resp)
         dlg.present(self)
@@ -597,29 +606,64 @@ class BootForgeWindow(Adw.ApplicationWindow):
         run_async(check_for_update, _on_res, lambda _err: None)
         return False
 
+    def _sync_update_pill(self, res: Optional[UpdateCheckResult]) -> None:
+        self._latest_update_result = res
+        skipped = load_prefs().get("skipped_version", "")
+        if res and res.status == "available" and res.verified and res.latest_version != skipped:
+            self._btn_update_pill.set_label(t("update_badge_ready", ver=res.latest_version))
+            self._btn_update_pill.set_visible(True)
+        else:
+            self._btn_update_pill.set_visible(False)
+
     def _open_updates(self, *_args: Any) -> None:
         UpdatesDialog(
             is_busy_fn=self._proc.is_busy,
             on_toast=self.show_toast,
             initial_result=self._latest_update_result,
+            controller=self._proc,
+            on_result_changed=self._sync_update_pill,
+            on_busy_change=self._on_busy_changed,
         ).present(self)
 
     def refresh_devices(self, silent: bool = False) -> None:
+        if self._proc.is_busy():
+            self._deferred_hotplug_refresh = True
+            return
+        if getattr(self, "_refresh_in_flight", False):
+            self._refresh_pending = True
+            return
+        self._refresh_in_flight = True
+        self._refresh_gen += 1
+        req_gen = self._refresh_gen
         if not silent:
             self._btn_refresh_dev.set_sensitive(False)
         prev_paths = {d["path"] for d in self._devices}
 
+        def _finish() -> None:
+            self._refresh_in_flight = False
+            if getattr(self, "_refresh_pending", False):
+                self._refresh_pending = False
+                BootForgeWindow.refresh_devices(self, silent=True)
+
         def _ok(devs: List[Dict[str, Any]]) -> None:
+            if req_gen != self._refresh_gen:
+                _finish()
+                return
             self._btn_refresh_dev.set_sensitive(True)
             new_paths = {d["path"] for d in devs}
             self._devices = devs
             self._rebuild_device_dropdown()
             if silent and prev_paths != new_paths:
                 self.show_toast(t("app_hotplug_changed"))
+            _finish()
 
         def _err(msg: str) -> None:
+            if req_gen != self._refresh_gen:
+                _finish()
+                return
             self._btn_refresh_dev.set_sensitive(True)
-            self.append_log("error", f"Erreur lecture disques : {msg}")
+            self.append_log("error", t("log_disk_read_error", err=msg))
+            _finish()
 
         run_async(list_block_devices, _ok, _err)
 
@@ -630,7 +674,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
                 self.show_toast(t("app_missing_tools_toast"))
 
         def _err(msg: str) -> None:
-            self.append_log("error", f"Erreur vérification outils : {msg}")
+            self.append_log("error", t("err_check_deps", err=msg))
 
         run_async(check_system_dependencies, _ok, _err)
 
@@ -642,6 +686,8 @@ class BootForgeWindow(Adw.ApplicationWindow):
         self._rebuild_device_dropdown()
 
     def _rebuild_device_dropdown(self) -> None:
+        had_selection = self._selected_device_path
+        removed_notice = False
         locked_count = sum(1 for d in self._devices if d.get("is_system_disk"))
         self._chk_locked.set_label(f"{t('app_system_disks')} ({locked_count})")
 
@@ -655,7 +701,15 @@ class BootForgeWindow(Adw.ApplicationWindow):
         labels: List[str] = []
         if not visible:
             labels.append(t("app_no_device"))
+            if had_selection:
+                removed_notice = True
         else:
+            match_idx = next((i for i, d in enumerate(visible) if d["path"] == had_selection), None) if had_selection else None
+            if had_selection and match_idx is None:
+                # Target disappeared: NEVER silently switch to another disk!
+                labels.append(t("app_select_device_placeholder"))
+                self._visible_devices = [{}] + visible
+                removed_notice = True
             for d in visible:
                 if self._simple_mode:
                     vtoy_tag = " (Multi-OS)" if d.get("ventoy_detected") else ""
@@ -673,19 +727,25 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self._dev_dropdown.set_model(Gtk.StringList.new(labels))
             idx = 0
             if visible:
-                match_idx = next((i for i, d in enumerate(visible) if d["path"] == self._selected_device_path), None)
-                if match_idx is not None:
-                    idx = match_idx
+                if removed_notice:
+                    idx = 0
+                    self._selected_device_path = ""
                 else:
-                    safe_idx = next((i for i, d in enumerate(visible) if not d.get("is_system_disk")), 0)
-                    idx = safe_idx
-                    self._selected_device_path = visible[idx]["path"]
+                    match_idx = next((i for i, d in enumerate(visible) if d["path"] == had_selection), None)
+                    if match_idx is not None:
+                        idx = match_idx
+                    else:
+                        safe_idx = next((i for i, d in enumerate(visible) if not d.get("is_system_disk")), 0)
+                        idx = safe_idx
+                        self._selected_device_path = visible[idx]["path"]
             else:
                 self._selected_device_path = ""
             self._dev_dropdown.set_selected(idx)
         finally:
             self._dropdown_updating = False
 
+        if removed_notice:
+            self.show_toast(t("device_removed_notice"))
         self._sync_selected_device_ui()
 
     def _on_device_selected(self, dropdown: Gtk.DropDown, _pspec: Any) -> None:
@@ -693,7 +753,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             return
         idx = dropdown.get_selected()
         if 0 <= idx < len(self._visible_devices):
-            self._selected_device_path = self._visible_devices[idx]["path"]
+            self._selected_device_path = self._visible_devices[idx].get("path", "")
         else:
             self._selected_device_path = ""
         self._sync_selected_device_ui()
@@ -743,58 +803,82 @@ class BootForgeWindow(Adw.ApplicationWindow):
             self._progress_bar.set_visible(busy)
             self._pct_lbl.set_visible(busy)
         self._status_badge.set_visible(busy and not self._simple_mode)
+        if not busy and self._deferred_hotplug_refresh:
+            self._deferred_hotplug_refresh = False
+            self.refresh_devices(silent=True)
         self._sync_all_views()
 
-    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> None:
+    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> bool:
         if self._proc.is_busy():
             self.show_toast(t("app_job_busy"))
-            return
+            return False
 
-        self._progress_bar.set_visible(True)
-        self._pct_lbl.set_visible(True)
-        self._progress_bar.set_fraction(0.02)
-        self._pct_lbl.set_label("2 %")
-        self._set_status_badge(
-            t("status_badge_sim") if dry_run else t("status_badge_running"),
-            "bf-pill-warn" if dry_run else "bf-pill-cyan",
-            show_pill=(not self._simple_mode),
-        )
-        self._status_msg.set_label(
-            "Vérification du plan..."
-            if dry_run
-            else ("Autorisation requise pour écrire sur la clé..." if self._simple_mode else f"Exécution ({job.get('action')})...")
-        )
-        self._btn_cancel.set_visible(True)
-        self._sync_all_views()
+        self._job_copy_warnings = 0
+        done_fired = False
 
         def _done(ok: bool, exit_code: int) -> None:
+            nonlocal done_fired
+            done_fired = True
             self._btn_cancel.set_visible(False)
             self._speed_lbl.set_visible(False)
             if ok:
                 self._progress_bar.set_fraction(1.0)
                 self._pct_lbl.set_label("100 %")
-                self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
-                self.show_toast("Simulation validée sans écriture." if dry_run else "Opération terminée avec succès !")
+                if self._job_copy_warnings > 0:
+                    warn_msg = t("status_done_with_warnings_toast", count=self._job_copy_warnings)
+                    self._set_status_badge(t("status_badge_done_warn"), "bf-pill-warn", show_pill=(not self._simple_mode))
+                    self._status_msg.set_label(warn_msg)
+                    self.show_toast(warn_msg)
+                else:
+                    self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
+                    self.show_toast(t("status_sim_done_toast") if dry_run else t("status_op_done_toast"))
             else:
                 self._set_status_badge(t("status_badge_error"), "bf-pill-err", show_pill=(not self._simple_mode))
                 if self._simple_mode:
                     self._progress_bar.set_visible(False)
                     self._pct_lbl.set_visible(False)
                 self.show_toast(
-                    "L’opération a été annulée ou a échoué."
+                    t("status_op_failed_simple")
                     if self._simple_mode
-                    else f"Opération arrêtée ou en erreur (code {exit_code})."
+                    else t("status_op_failed_adv", code=exit_code)
                 )
+            if self._deferred_hotplug_refresh:
+                self._deferred_hotplug_refresh = False
             self.refresh_devices(silent=True)
             self._sync_all_views()
 
-        self._proc.run_engine_job(job, dry_run, self.handle_telemetry, _done)
+        started = self._proc.run_engine_job(job, dry_run, self.handle_telemetry, _done)
+        if not started:
+            self.show_toast(t("app_job_busy"))
+            self._sync_all_views()
+            return False
+
+        if not done_fired:
+            self._progress_bar.set_visible(True)
+            self._pct_lbl.set_visible(True)
+            self._progress_bar.set_fraction(0.02)
+            self._pct_lbl.set_label("2 %")
+            self._set_status_badge(
+                t("status_badge_sim") if dry_run else t("status_badge_running"),
+                "bf-pill-warn" if dry_run else "bf-pill-cyan",
+                show_pill=(not self._simple_mode),
+            )
+            self._status_msg.set_label(
+                t("status_verifying_plan")
+                if dry_run
+                else (t("status_auth_required") if self._simple_mode else t("status_running_action", action=job.get("action")))
+            )
+            self._btn_cancel.set_sensitive(True)
+            self._btn_cancel.set_visible(True)
+            self._sync_all_views()
+        return True
 
     def _cancel_active(self, *_args: Any) -> None:
         self._proc.cancel()
-        self.append_log("warn", "Annulation demandée par l’utilisateur.")
-        self._set_status_badge(t("status_badge_cancelled"), "bf-pill-warn", show_pill=(not self._simple_mode))
-        self._status_msg.set_label(t("status_badge_cancelled"))
+        self.append_log("warn", t("ui_cancelling_requested"))
+        self._set_status_badge(t("status_badge_cancelling"), "bf-pill-warn", show_pill=(not self._simple_mode))
+        self._status_msg.set_label(t("status_badge_cancelling"))
+        self._btn_cancel.set_sensitive(False)
 
     def _set_status_badge(self, text: str, cls: str, show_pill: bool = True) -> None:
         self._status_badge.set_label(text)
@@ -832,13 +916,25 @@ class BootForgeWindow(Adw.ApplicationWindow):
                 self._speed_lbl.set_visible(False)
             stage = str(ev.get("stage") or "")
             if stage == "done":
-                self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
+                if self._job_copy_warnings > 0:
+                    self._set_status_badge(t("status_badge_done_warn"), "bf-pill-warn", show_pill=(not self._simple_mode))
+                else:
+                    self._set_status_badge(t("status_badge_done"), "bf-pill-ok", show_pill=(not self._simple_mode))
             else:
                 self._set_status_badge(stage.upper()[:10] or t("status_badge_running"), "bf-pill-cyan", show_pill=(not self._simple_mode))
+        elif etype == "copy_warning":
+            skipped = list(ev.get("skipped") or [])
+            cnt = int(ev.get("count") or len(skipped) or 1)
+            self._job_copy_warnings += cnt
+            preview = ", ".join(str(x) for x in skipped[:5])
+            if len(skipped) > 5:
+                preview += ", ..."
+            self.append_log("warn", t("status_copy_warning_log", count=cnt, items=preview or "—"))
+            self._set_status_badge(t("status_badge_done_warn"), "bf-pill-warn", show_pill=(not self._simple_mode))
         elif etype == "log":
             self.append_log(str(ev.get("level") or "info"), str(ev.get("message") or ""))
         elif etype == "error":
-            msg = str(ev.get("message") or "Erreur moteur")
+            msg = str(ev.get("message") or t("err_engine_generic"))
             self.append_log("error", msg)
             self._status_msg.set_label(msg)
             self._set_status_badge(t("status_badge_error"), "bf-pill-err", show_pill=(not self._simple_mode))
@@ -846,9 +942,9 @@ class BootForgeWindow(Adw.ApplicationWindow):
         elif etype == "benchmark_result":
             mbps = float(ev.get("read_mbps") or 0.0)
             self._view_toolbox.set_benchmark_result(mbps)
-            self.append_log("info", f"Vitesse de lecture USB : {mbps:.2f} Mo/s")
+            self.append_log("info", t("log_usb_speed_mbps", mbps=mbps))
         elif etype == "dry_run_plan":
-            self.append_log("info", f"Simulation validée : {ev.get('mode')} sur {ev.get('device')}")
+            self.append_log("info", t("log_dry_run_ok", mode=ev.get("mode"), device=ev.get("device")))
 
     def append_log(self, level: str, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -873,7 +969,7 @@ class BootForgeWindow(Adw.ApplicationWindow):
             disp = Gdk.Display.get_default()
             if disp:
                 disp.get_clipboard().set(txt)
-            self.show_toast("Journal copié.")
+            self.show_toast(t("ui_077"))
 
     def _clear_logs(self, *_args: Any) -> None:
         self._log_view.get_buffer().set_text("")

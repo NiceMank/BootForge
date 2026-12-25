@@ -25,6 +25,8 @@ from engine.disk_utils import (
     plan_partition_layout,
     sanitize_volume_label,
     validate_paths_not_on_device,
+    build_device_identity,
+    verify_device_identity,
 )
 from engine.iso_inspector import inspect_image
 from engine.unattend_builder import build_autounattend_xml
@@ -63,10 +65,12 @@ def is_windows_admin() -> bool:
 
 
 def _run_powershell_json(ps_script: str, timeout: int = 15, extra_env: Optional[Dict[str, str]] = None) -> Any:
+    from engine.proc_control import get_global_registry
+
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    proc = subprocess.run(
+    proc = get_global_registry().run_managed(
         [
             "powershell",
             "-NoProfile",
@@ -392,22 +396,28 @@ if (-not $vol) { throw "Aucun lecteur monté pour l'image ISO." }
 
 
 def _dismount_iso(iso_path: str) -> None:
+    from engine.proc_control import get_global_registry
+
     env = os.environ.copy()
     env["BF_ISO_PATH"] = iso_path
-    subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "Dismount-DiskImage -LiteralPath $env:BF_ISO_PATH -ErrorAction SilentlyContinue | Out-Null",
-        ],
-        env=env,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        get_global_registry().run_managed(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "Dismount-DiskImage -LiteralPath $env:BF_ISO_PATH -ErrorAction SilentlyContinue | Out-Null",
+            ],
+            env=env,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        pass
 
 
 def build_diskpart_flash_script(
@@ -456,15 +466,18 @@ def build_diskpart_flash_script(
 
 
 def _run_diskpart(commands: List[str], emit_log: Callable[[str, str], None]) -> str:
+    from engine.proc_control import get_global_registry
+
     script = "\n".join(commands) + "\n"
     emit_log("cmd", f"diskpart << {'; '.join(commands[:5])} ...")
-    proc = subprocess.run(
+    proc = get_global_registry().run_managed(
         ["diskpart"],
-        input=script,
+        stdin_data=script,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=180,
         check=False,
     )
     if proc.stdout:
@@ -619,8 +632,16 @@ def _write_raw_windows_disk(
         last_emit = t0
         written_out = ctypes.c_ulong(0)
 
+        from engine.proc_control import get_global_registry
+
+        _reg = get_global_registry()
+        if _reg.is_cancelled():
+            raise InterruptedError("Écriture brute annulée par l'utilisateur.")
+
         with stream_opener() as fin:
             while True:
+                if _reg.is_cancelled():
+                    raise InterruptedError("Écriture brute annulée par l'utilisateur.")
                 buf = fin.read(chunk_size)
                 if not buf:
                     break
@@ -685,6 +706,9 @@ def execute_win_flash_direct(
         raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
 
     dev_info, disk_num = validate_windows_target(device_path)
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
     validate_paths_not_on_device(dev_info, image_path, driver_dir)
     img_info = inspect_image(image_path)
 
@@ -702,6 +726,9 @@ def execute_win_flash_direct(
         emit("dry_run_plan", mode="flash_direct", device=dev_info.path, image=image_path, layout=layout)
         emit_progress(100, "done", "Simulation (dry-run) validée sans écriture.")
         return
+
+    dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     if write_mode == "dd":
         _validate_raw_image_fits_device_win(image_path, dev_info.size_bytes)
@@ -785,7 +812,13 @@ def execute_win_flash_direct(
             if not sevenzip:
                 raise
             extracted_tmp = tempfile.mkdtemp(prefix="bf_winiso_")
-            subprocess.run([sevenzip, "x", image_path, f"-o{extracted_tmp}", "-y"], check=True)
+            from engine.proc_control import get_global_registry
+
+            get_global_registry().run_managed(
+                [sevenzip, "x", image_path, f"-o{extracted_tmp}", "-y"],
+                timeout=1800,
+                check=True,
+            )
             iso_root = Path(extracted_tmp)
 
         wim_candidates = (iso_root / "sources" / "install.wim", iso_root / "x64" / "sources" / "install.wim")
@@ -804,43 +837,27 @@ def execute_win_flash_direct(
                 raise RuntimeError("install.wim dépasse 4 Go : choisissez NTFS + UEFI:NTFS.")
 
         if split_wim:
-            all_files: List[tuple[Path, Path, int]] = []
-            for root, dirs, files in os.walk(iso_root, followlinks=False):
-                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-                rel = Path(root).relative_to(iso_root)
-                (usb_root / rel).mkdir(parents=True, exist_ok=True)
-                for fn in files:
-                    sf = Path(root) / fn
-                    if sf.is_symlink() or not sf.is_file() or sf == install_wim:
-                        continue
-                    all_files.append((sf, usb_root / rel / fn, sf.stat().st_size))
-            total_b = sum(x[2] for x in all_files)
-            done_b = 0
-            t0 = time.monotonic()
-            last_emit = t0
-            for sf, df, _sz in all_files:
-                with open(sf, "rb") as fin, open(df, "wb") as fout:
-                    while True:
-                        buf = fin.read(2 * 1024 * 1024)
-                        if not buf:
-                            break
-                        fout.write(buf)
-                        done_b += len(buf)
-                        now = time.monotonic()
-                        if now - last_emit >= 0.2 or done_b == total_b:
-                            elapsed = max(now - t0, 0.001)
-                            speed = done_b / elapsed
-                            emit_progress(
-                                25 + (done_b / max(total_b, 1)) * 35,
-                                "copying",
-                                f"Copie {sf.name} ({done_b / (1024**3):.2f} / {total_b / (1024**3):.2f} Go)",
-                                speed_bps=speed,
-                            )
-                            last_emit = now
+            from engine.proc_control import get_global_registry
+
+            _reg = get_global_registry()
+            skipped_entries = (
+                copy_tree_with_progress(
+                    iso_root,
+                    usb_root,
+                    25.0,
+                    35.0,
+                    exclude_path=install_wim,
+                )
+                or []
+            )
+            if skipped_entries:
+                emit("copy_warning", count=len(skipped_entries), skipped=skipped_entries[:50])
+                emit_log("warn", f"Attention : {len(skipped_entries)} élément(s) non copié(s) pendant la copie split_wim.")
 
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (DISM 3800 Mo)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run(
+
+            proc = _reg.run_managed(
                 [
                     "dism",
                     "/Split-Image",
@@ -850,12 +867,22 @@ def execute_win_flash_direct(
                 ],
                 capture_output=True,
                 text=True,
+                timeout=1800,
                 check=False,
             )
             if proc.returncode != 0:
                 raise RuntimeError(f"Échec DISM /Split-Image : {proc.stdout}\n{proc.stderr}")
+            for swm_f in (usb_root / wim_rel_dir).glob("install*.swm"):
+                try:
+                    with open(swm_f, "rb") as _sf:
+                        os.fsync(_sf.fileno())
+                except OSError:
+                    pass
         else:
-            copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0)
+            skipped_entries = copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0) or []
+            if skipped_entries:
+                emit("copy_warning", count=len(skipped_entries), skipped=skipped_entries[:50])
+                emit_log("warn", f"Attention : {len(skipped_entries)} élément(s) non copié(s) depuis l’image source.")
 
         if img_info["os_family"] == "windows" and win_tweaks.get("enabled", True):
             emit_progress(92, "customize", "Génération et injection de autounattend.xml...")
@@ -864,16 +891,9 @@ def execute_win_flash_direct(
         if driver_dir and os.path.isdir(os.path.realpath(driver_dir)):
             emit_progress(94, "drivers", "Injection du dossier de pilotes ($WinPEDriver$)...")
             dest_drv = usb_root / "$WinPEDriver$"
-            src_root = Path(os.path.realpath(driver_dir))
-            for root, dirs, files in os.walk(src_root, followlinks=False):
-                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-                rel = Path(root).relative_to(src_root)
-                target_sub = dest_drv / rel
-                target_sub.mkdir(parents=True, exist_ok=True)
-                for fn in files:
-                    sf = Path(root) / fn
-                    if not sf.is_symlink() and sf.is_file():
-                        shutil.copy2(sf, target_sub / fn)
+            drv_skipped = _copy_drivers_dir_win(driver_dir, dest_drv, emit_log)
+            if drv_skipped:
+                emit("copy_warning", count=len(drv_skipped), skipped=drv_skipped[:50])
 
         emit_progress(100, "done", "Clé USB bootable créée avec succès !")
     finally:
@@ -881,6 +901,22 @@ def execute_win_flash_direct(
             _dismount_iso(image_path)
         if extracted_tmp:
             shutil.rmtree(extracted_tmp, ignore_errors=True)
+
+
+def _copy_drivers_dir_win(
+    src_dir: str,
+    dst_dir: Path,
+    emit_log: Optional[Callable[[str, str], None]] = None,
+) -> List[str]:
+    """Copy Windows driver directory in cancelable chunks, fsyncing and logging skipped symlinks."""
+    from engine.proc_control import copy_drivers_dir_cancelable, get_global_registry
+
+    return copy_drivers_dir_cancelable(
+        src_dir,
+        dst_dir,
+        cancel_check=get_global_registry().is_cancelled,
+        emit_log_fn=emit_log,
+    )
 
 
 def execute_win_ventoy(
@@ -894,6 +930,9 @@ def execute_win_ventoy(
     action = str(job["action"])
     device_path = str(job["device"])
     dev_info, disk_num = validate_windows_target(device_path)
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
 
     scheme = str(job.get("scheme") or "gpt").lower()
     secure_boot = bool(job.get("secure_boot", True))
@@ -925,28 +964,60 @@ def execute_win_ventoy(
             "La création de fichiers .dat ext4 sous Windows requiert Ventoy Live / Linux ou l'outil CreatePersistentImg.sh."
         )
 
+    if add_isos:
+        pre_seen: Dict[str, str] = {}
+        for raw_p in add_isos:
+            sp = Path(os.path.realpath(str(raw_p)))
+            if not sp.is_file():
+                raise FileNotFoundError(f"Image ISO introuvable : {raw_p}")
+            key = sp.name.lower()
+            if key in pre_seen:
+                raise ValueError(f"Collision de nom de fichier ISO ({sp.name}) : {pre_seen[key]} et {sp}.")
+            pre_seen[key] = str(sp)
+
     if action in ("ventoy_install", "ventoy_update"):
+        add_total = sum(Path(os.path.realpath(str(p))).stat().st_size for p in add_isos)
+        ventoy_efi_overhead = 32 * 1024 * 1024
+        reserved_bytes = max(0, reserve_mb) * 1024 * 1024
+        usable_est = max(0, dev_info.size_bytes - ventoy_efi_overhead - reserved_bytes)
+        if action == "ventoy_install" and add_total > usable_est:
+            import errno
+
+            raise OSError(
+                errno.ENOSPC,
+                f"Espace insuffisant sur la clé avant formatage Ventoy ({add_total / (1024**3):.2f} Go requis, ~{usable_est / (1024**3):.2f} Go exploitables).",
+                dev_info.path,
+            )
         emit_progress(4, "ventoy-fetch", "Vérification / téléchargement de Ventoy pour Windows...")
         ventoy_dir = find_cached_ventoy_windows_dir() or download_and_extract_ventoy_windows(
             progress_cb=lambda p, m: emit_progress(4 + p * 0.14, "ventoy-fetch", m)
         )
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         cli_args = build_ventoy_windows_cli_args(action, disk_num, scheme, secure_boot, reserve_mb)
         cmd = [str(ventoy_dir / "Ventoy2Disk.exe"), *cli_args]
         emit_log("cmd", f"$ {' '.join(cmd)}")
         emit_progress(20, "ventoy-disk", f"Exécution de Ventoy2Disk.exe sur Disque {disk_num}...")
 
-        proc = subprocess.run(
+        from engine.proc_control import get_global_registry
+
+        proc = get_global_registry().run_managed(
             cmd,
             cwd=str(ventoy_dir),
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=600,
             check=False,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"Erreur Ventoy2Disk.exe ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
         time.sleep(1.5)
+
+    # Revalidate identity before querying/assigning drive letters (covers post-Ventoy2Disk and ventoy_apply)
+    dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     parts = _get_disk_partitions_win(disk_num)
     data_part = next((p for p in parts if str(p.get("Label") or "").upper() != "VTOYEFI"), parts[0] if parts else None)
@@ -966,10 +1037,31 @@ def execute_win_ventoy(
 
     vroot = Path(f"{dl}:\\")
     vdir = vroot / "ventoy"
+
+    from engine.bootforge_engine import validate_and_plan_ventoy_isos
+
+    free_bytes = shutil.disk_usage(vroot).free
+    copy_plan, total_iso_bytes = validate_and_plan_ventoy_isos(
+        [str(p) for p in add_isos],
+        [str(r) for r in remove_isos],
+        vroot,
+        free_bytes=free_bytes,
+        emit_log_fn=emit_log,
+    )
+
+    # Late revalidation right before mutating the Ventoy partition (all actions: install, update, apply)
+    dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+
     vdir.mkdir(parents=True, exist_ok=True)
 
+    from engine.proc_control import get_global_registry
+
+    _vreg = get_global_registry()
     vroot_resolved = vroot.resolve()
     for rel in remove_isos:
+        if _vreg.is_cancelled():
+            raise InterruptedError("Suppression Ventoy annulée par l'utilisateur.")
         norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
         target_file = (vroot_resolved / norm).resolve()
         if target_file != vroot_resolved and target_file.is_relative_to(vroot_resolved) and target_file.is_file():
@@ -992,21 +1084,12 @@ def execute_win_ventoy(
     tmp_vj.write_text(json.dumps(vjson_obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp_vj, vdir / "ventoy.json")
 
-    if add_isos:
-        total_iso_bytes = sum(os.path.getsize(os.path.realpath(p)) for p in add_isos if os.path.isfile(p))
-        free_bytes = shutil.disk_usage(vroot).free
-        if total_iso_bytes > free_bytes:
-            raise OSError(
-                f"Espace insuffisant sur la partition Ventoy ({total_iso_bytes // (1024**2)} Mo requis, {free_bytes // (1024**2)} Mo libres)."
-            )
+    if copy_plan:
         span = 50.0
         cursor_pct = 47.0
-        for raw_p in add_isos:
-            src_p = Path(os.path.realpath(str(raw_p)))
-            if not src_p.is_file():
-                continue
-            item_span = (src_p.stat().st_size / max(total_iso_bytes, 1)) * span
-            copy_with_progress(src_p, vroot / src_p.name, cursor_pct, item_span, f"ISO {src_p.name}")
+        for src_p, dst_p, src_size in copy_plan:
+            item_span = (src_size / max(total_iso_bytes, 1)) * span
+            copy_with_progress(src_p, dst_p, cursor_pct, item_span, f"ISO {src_p.name}")
             cursor_pct += item_span
 
     emit_progress(100, "done", "Configuration Multi-Boot Ventoy terminée avec succès !")
@@ -1021,7 +1104,18 @@ def execute_win_toolbox(
 ) -> None:
     action = str(job["action"])
     device_path = str(job["device"])
+    is_destructive = action in ("usb_wipe_reset", "usb_restore_img") or (
+        action == "usb_badblocks" and bool(job.get("destructive", False))
+    )
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
     dev_info, disk_num = validate_windows_target(device_path)
+    verify_device_identity(
+        dev_info,
+        expected_id,
+        require_identity=(is_destructive and not dry_run),
+        allow_empty_serial=allow_empty_sn,
+    )
 
     if dry_run:
         emit("dry_run_plan", mode=action, device=dev_info.path)
@@ -1035,6 +1129,8 @@ def execute_win_toolbox(
         fs = str(job.get("filesystem") or "exfat").lower()
         scheme = str(job.get("scheme") or "gpt").lower()
         label = sanitize_volume_label(str(job.get("volume_label") or "USB_CLEAN"), fs)
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(20, "wipe", f"Réinitialisation de {dev_info.path} via diskpart...")
         cmds = build_diskpart_flash_script(disk_num, scheme, fs, label, dev_info.size_bytes, uefi_ntfs_boot=False)
         _run_diskpart(cmds, emit_log)
@@ -1076,6 +1172,8 @@ def execute_win_toolbox(
         bad_count = 0
 
         if destructive:
+            dev_info, disk_num = validate_windows_target(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
             _run_diskpart([f"select disk {disk_num}", "clean", "exit"], emit_log)
             emit_log("warn", "Test destructif écriture+relecture (0xAA55) en cours sur la clé...")
             pattern_block = b"\xAA\x55" * (chunk // 2)
@@ -1135,46 +1233,26 @@ def execute_win_toolbox(
         compress = bool(job.get("compress_gz", False))
         if not output_path.endswith((".img", ".img.gz")):
             output_path += ".img.gz" if compress else ".img"
+        backup_expected = expected_id or build_device_identity(dev_info)
+        # Late revalidation immediately before reading source device
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, backup_expected, require_identity=False, allow_empty_serial=allow_empty_sn)
         total = dev_info.size_bytes
-        copied = 0
-        t0 = time.monotonic()
-        last_emit = t0
-        chunk_size = 4 * 1024 * 1024
-        out_p = Path(output_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        tmp_p = out_p.parent / f".{out_p.name}.part"
-        try:
-            with open(dev_info.path, "rb") as fin, open(tmp_p, "wb") as raw_fout:
-                fout_gz = gzip.GzipFile(fileobj=raw_fout, mode="wb", compresslevel=4) if compress else None
-                target_out: Any = fout_gz if fout_gz is not None else raw_fout
-                try:
-                    while True:
-                        buf = fin.read(chunk_size)
-                        if not buf:
-                            break
-                        target_out.write(buf)
-                        copied += len(buf)
-                        now = time.monotonic()
-                        if now - last_emit >= 0.25 or copied >= total:
-                            elapsed = max(now - t0, 0.001)
-                            speed = copied / elapsed
-                            pct = (copied / max(total, 1)) * 100.0
-                            emit_progress(
-                                pct,
-                                "backup",
-                                f"Sauvegarde : {copied / (1024**3):.2f} / {total / (1024**3):.2f} Go ({speed / (1024**2):.1f} Mo/s)",
-                                speed_bps=speed,
-                            )
-                            last_emit = now
-                finally:
-                    if fout_gz is not None:
-                        fout_gz.close()
-                raw_fout.flush()
-                os.fsync(raw_fout.fileno())
-            os.replace(tmp_p, out_p)
-        except BaseException:
-            tmp_p.unlink(missing_ok=True)
-            raise
+        from engine.proc_control import get_global_registry, write_backup_stream_atomic
+
+        write_backup_stream_atomic(
+            dev_info.path,
+            output_path,
+            total,
+            compress_gz=compress,
+            cancel_check=get_global_registry().is_cancelled,
+            progress_cb=lambda copied, tot, speed: emit_progress(
+                (copied / max(tot, 1)) * 100.0,
+                "backup",
+                f"Sauvegarde : {copied / (1024**3):.2f} / {tot / (1024**3):.2f} Go ({speed / (1024**2):.1f} Mo/s)",
+                speed_bps=speed,
+            ),
+        )
         emit_progress(100, "done", f"Sauvegarde image créée : {output_path}")
 
     elif action == "usb_restore_img":
@@ -1183,6 +1261,8 @@ def execute_win_toolbox(
             raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
         validate_paths_not_on_device(dev_info, image_path)
         _validate_raw_image_fits_device_win(image_path, dev_info.size_bytes)
+        dev_info, disk_num = validate_windows_target(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(5, "wipe", f"Nettoyage de {dev_info.path} via diskpart...")
         _run_diskpart([f"select disk {disk_num}", "clean", "exit"], emit_log)
         total_size = os.path.getsize(image_path)

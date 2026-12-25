@@ -14,10 +14,15 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from engine import updater
+from engine.tests._guards import has_cryptography
+
+try:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+except Exception:
+    serialization = None  # type: ignore[assignment]
+    Ed25519PrivateKey = None  # type: ignore[assignment,misc]
 
 _SIGN_RELEASE_PATH = Path(__file__).resolve().parents[2] / "packaging" / "sign_release.py"
 _spec = importlib.util.spec_from_file_location("bootforge_sign_release", _SIGN_RELEASE_PATH)
@@ -26,7 +31,8 @@ sign_release = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sign_release)
 
 
-def _gen_keypair() -> tuple[Ed25519PrivateKey, bytes, bytes]:
+def _gen_keypair():
+    assert Ed25519PrivateKey is not None and serialization is not None
     priv = Ed25519PrivateKey.generate()
     priv_raw = priv.private_bytes(
         encoding=serialization.Encoding.Raw,
@@ -41,6 +47,7 @@ def _gen_keypair() -> tuple[Ed25519PrivateKey, bytes, bytes]:
 
 
 class UpdaterTests(unittest.TestCase):
+    @unittest.skipUnless(has_cryptography(), "Paquet cryptography requis")
     def test_pure_python_ed25519_matches_cryptography_and_rejects_forgeries(self) -> None:
         priv, _priv_raw, pub = _gen_keypair()
         for msg in (b"", b"BootForge manifest v1.0.2", os_bytes := bytes(range(256))):
@@ -71,6 +78,7 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             updater.SemVer.parse("latest")
 
+    @unittest.skipUnless(has_cryptography(), "Paquet cryptography requis")
     def test_verify_manifest_fail_closed_cases(self) -> None:
         priv, _, pub = _gen_keypair()
         manifest = {
@@ -118,6 +126,7 @@ class UpdaterTests(unittest.TestCase):
                 trusted_keys={"bootforge-release-2026": pub.hex()},
             )
 
+    @unittest.skipUnless(has_cryptography(), "Paquet cryptography requis")
     def test_sign_release_roundtrip_and_check_for_update_all_states(self) -> None:
         priv, priv_raw, pub = _gen_keypair()
         with tempfile.TemporaryDirectory() as tmp:
@@ -295,6 +304,7 @@ class UpdaterTests(unittest.TestCase):
             self.assertEqual(res_wz["action"], "extracted_portable")
             self.assertEqual((Path(res_wz["path"]) / "BootForge" / "BootForge.exe").read_text(), "MZ")
 
+    @unittest.skipUnless(has_cryptography(), "Paquet cryptography requis")
     def test_phase4_attack_and_interruption_scenarios(self) -> None:
         self.assertTrue(updater.is_release_key_provisioned())
         priv, priv_raw, pub = _gen_keypair()

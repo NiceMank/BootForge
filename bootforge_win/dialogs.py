@@ -221,7 +221,7 @@ class WinTweaksDialog(QDialog):
                 xml_txt = build_autounattend_xml(self._collect_data())
                 self._xml_view.setPlainText(xml_txt)
             except Exception as exc:
-                self._xml_view.setPlainText(f"Erreur de génération : {exc}")
+                self._xml_view.setPlainText(t("err_xml_gen", err=exc))
 
     def _copy_xml(self) -> None:
         from PyQt6.QtWidgets import QApplication
@@ -288,13 +288,32 @@ class ConfirmDestroyDialog(QDialog):
         i_lay.setSpacing(6)
 
         i_lay.addWidget(QLabel(t("dialog_confirm_action_lbl", action=operation_title)))
+        serial_txt = str(device.get("serial") or "").strip()
+        self._has_serial = bool(serial_txt)
+        serial_part = f" · S/N {serial_txt}" if serial_txt else " · (S/N absent)"
         dev_desc = (
-            f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))})"
+            f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))}){serial_part}"
             if simple_mode
-            else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+            else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}{serial_part}"
         )
         i_lay.addWidget(QLabel(t("dialog_confirm_target_lbl", dev=dev_desc)))
         root.addWidget(info_card)
+
+        self._chk_empty_serial: Optional[QCheckBox] = None
+        if not self._has_serial:
+            sn_card = QFrame()
+            sn_card.setObjectName("Card")
+            sn_lay = QVBoxLayout(sn_card)
+            sn_lay.setContentsMargins(12, 10, 12, 10)
+            sn_lay.setSpacing(8)
+            lbl_sn = QLabel(t("dialog_empty_serial_warn"))
+            lbl_sn.setWordWrap(True)
+            lbl_sn.setStyleSheet("color: #F59E0B; font-weight: 600;")
+            sn_lay.addWidget(lbl_sn)
+            self._chk_empty_serial = QCheckBox(t("dialog_empty_serial_ack"))
+            self._chk_empty_serial.setChecked(False)
+            sn_lay.addWidget(self._chk_empty_serial)
+            root.addWidget(sn_card)
 
         # Typing confirmation
         prompt_txt = t("dialog_confirm_prompt_msg", word=t("dialog_confirm_word"))
@@ -316,14 +335,135 @@ class ConfirmDestroyDialog(QDialog):
         h_btns.addWidget(self._btn_exec)
         root.addLayout(h_btns)
 
-        self._txt_confirm.textChanged.connect(self._on_text_changed)
+        self._txt_confirm.textChanged.connect(self._sync_confirm_enabled)
+        if self._chk_empty_serial is not None:
+            self._chk_empty_serial.toggled.connect(self._sync_confirm_enabled)
         self._txt_confirm.returnPressed.connect(self._accept_and_run)
 
-    def _on_text_changed(self, text: str) -> None:
-        self._btn_exec.setEnabled(text.strip().upper() in ("EFFACER", "ERASE"))
+    def _can_confirm(self) -> bool:
+        word_ok = self._txt_confirm.text().strip().upper() in ("EFFACER", "ERASE")
+        sn_ok = self._has_serial or (self._chk_empty_serial is not None and self._chk_empty_serial.isChecked())
+        return word_ok and sn_ok
+
+    def _sync_confirm_enabled(self, *_args: Any) -> None:
+        self._btn_exec.setEnabled(self._can_confirm())
+
+    def _on_text_changed(self, _text: str) -> None:
+        self._sync_confirm_enabled()
 
     def _accept_and_run(self) -> None:
-        if self._txt_confirm.text().strip().upper() in ("EFFACER", "ERASE"):
+        if self._can_confirm():
+            self.accept()
+            self._on_confirmed()
+
+
+class ConfirmRemoveIsosDialog(QDialog):
+    """Explicit confirmation dialog listing removed Ventoy ISOs, with empty-serial gate."""
+
+    def __init__(
+        self,
+        device: Dict[str, Any],
+        removed_paths: list[str],
+        on_confirmed: Callable[[], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(t("ventoy_confirm_remove_title"))
+        self.setMinimumWidth(460)
+        self._on_confirmed = on_confirmed
+        self._has_serial = bool(str(device.get("serial") or "").strip())
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')})"
+        files_txt = "\n".join(f"• {p}" for p in removed_paths)
+        lbl = QLabel(t("ventoy_confirm_remove_body", dev=dev_label, files=files_txt))
+        lbl.setWordWrap(True)
+        root.addWidget(lbl)
+
+        self._chk_empty_serial: Optional[QCheckBox] = None
+        if not self._has_serial:
+            lbl_sn = QLabel(t("dialog_empty_serial_warn"))
+            lbl_sn.setWordWrap(True)
+            lbl_sn.setStyleSheet("color: #F59E0B; font-weight: 600;")
+            root.addWidget(lbl_sn)
+            self._chk_empty_serial = QCheckBox(t("dialog_empty_serial_ack"))
+            self._chk_empty_serial.setChecked(False)
+            root.addWidget(self._chk_empty_serial)
+
+        h_btns = QHBoxLayout()
+        h_btns.addStretch()
+        btn_cancel = QPushButton(t("dialog_confirm_btn_cancel"))
+        btn_cancel.clicked.connect(self.reject)
+        h_btns.addWidget(btn_cancel)
+
+        self._btn_exec = QPushButton(t("ventoy_confirm_remove_btn"))
+        self._btn_exec.setObjectName("DangerBtn")
+        self._btn_exec.setEnabled(self._has_serial)
+        self._btn_exec.clicked.connect(self._accept_and_run)
+        h_btns.addWidget(self._btn_exec)
+        root.addLayout(h_btns)
+
+        if self._chk_empty_serial is not None:
+            self._chk_empty_serial.toggled.connect(lambda checked: self._btn_exec.setEnabled(checked))
+
+    def _accept_and_run(self) -> None:
+        if self._has_serial or (self._chk_empty_serial is not None and self._chk_empty_serial.isChecked()):
+            self.accept()
+            self._on_confirmed()
+
+
+class ConfirmEmptySerialDialog(QDialog):
+    """Explicit confirmation dialog for operations on a USB drive without hardware serial."""
+
+    def __init__(
+        self,
+        device: Dict[str, Any],
+        on_confirmed: Callable[[], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(t("dialog_empty_serial_title"))
+        self.setMinimumWidth(460)
+        self._on_confirmed = on_confirmed
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+        lbl_dev = QLabel(dev_label)
+        lbl_dev.setStyleSheet("font-weight: 600;")
+        root.addWidget(lbl_dev)
+
+        lbl_sn = QLabel(t("dialog_empty_serial_warn"))
+        lbl_sn.setWordWrap(True)
+        lbl_sn.setStyleSheet("color: #F59E0B; font-weight: 600;")
+        root.addWidget(lbl_sn)
+
+        self._chk_empty_serial = QCheckBox(t("dialog_empty_serial_ack"))
+        self._chk_empty_serial.setChecked(False)
+        root.addWidget(self._chk_empty_serial)
+
+        h_btns = QHBoxLayout()
+        h_btns.addStretch()
+        btn_cancel = QPushButton(t("dialog_confirm_btn_cancel"))
+        btn_cancel.clicked.connect(self.reject)
+        h_btns.addWidget(btn_cancel)
+
+        self._btn_exec = QPushButton(t("dialog_empty_serial_btn"))
+        self._btn_exec.setObjectName("DangerBtn")
+        self._btn_exec.setEnabled(False)
+        self._btn_exec.clicked.connect(self._accept_and_run)
+        h_btns.addWidget(self._btn_exec)
+        root.addLayout(h_btns)
+
+        self._chk_empty_serial.toggled.connect(lambda checked: self._btn_exec.setEnabled(checked))
+
+    def _accept_and_run(self) -> None:
+        if self._chk_empty_serial.isChecked():
             self.accept()
             self._on_confirmed()
 
@@ -524,6 +664,7 @@ class UpdatesWinDialog(QDialog):
         is_busy_fn: Callable[[], bool],
         on_toast: Callable[[str], None],
         initial_result: Optional[UpdateCheckResult] = None,
+        on_result_changed: Optional[Callable[[Optional[UpdateCheckResult]], None]] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -531,6 +672,7 @@ class UpdatesWinDialog(QDialog):
         self.setMinimumSize(560, 440)
         self._is_busy = is_busy_fn
         self._on_toast = on_toast
+        self._on_result_changed = on_result_changed
         self._result: Optional[UpdateCheckResult] = initial_result
         self._busy_net = False
 
@@ -610,10 +752,24 @@ class UpdatesWinDialog(QDialog):
         import threading
 
         def _worker() -> None:
-            res = check_for_update()
+            try:
+                res = check_for_update()
+            except Exception as exc:
+                res = UpdateCheckResult(
+                    status="error",
+                    current_version="",
+                    latest_version="",
+                    error_message=str(exc),
+                )
             self._sig_checked.emit(res)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.setEnabled(True)
+            self._lbl_status.setText(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_check_done(self, res: UpdateCheckResult) -> None:
         self._busy_net = False
@@ -640,9 +796,14 @@ class UpdatesWinDialog(QDialog):
             self._btn_install.setEnabled(False)
             self._btn_skip.setVisible(False)
 
+        if self._on_result_changed is not None:
+            self._on_result_changed(res)
+
     def _skip_version(self) -> None:
         if self._result and self._result.latest_version:
             save_win_prefs({"skipped_version": self._result.latest_version})
+            if self._on_result_changed is not None:
+                self._on_result_changed(None)
             self.accept()
 
     def _on_progress_val(self, pct: int) -> None:
@@ -676,12 +837,32 @@ class UpdatesWinDialog(QDialog):
             except Exception as exc:
                 self._sig_install_done.emit(False, {}, str(exc))
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.setEnabled(True)
+            can_retry = bool(
+                self._result
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
+                and not self._is_busy()
+            )
+            self._btn_install.setEnabled(can_retry)
+            self._lbl_status.setText(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_install_done(self, ok: bool, outcome: Dict[str, Any], err: str) -> None:
         self._busy_net = False
         self._btn_check.setEnabled(True)
         if not ok:
+            can_retry = bool(
+                self._result
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
+                and not self._is_busy()
+            )
+            self._btn_install.setEnabled(can_retry)
             self._lbl_status.setText(t("update_status_blocked", reason=err))
             self._on_toast(err)
             return

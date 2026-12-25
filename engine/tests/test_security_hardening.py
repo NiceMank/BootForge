@@ -127,14 +127,16 @@ class SecurityHardeningTests(unittest.TestCase):
             is_system_disk=True,
             system_reasons=["Partition système active (/)"],
         )
+        from engine.tests._guards import symlink_or_skip
+
         with tempfile.TemporaryDirectory() as tmp:
             fake_link = Path(tmp) / "sneaky-link"
-            os.symlink("/dev/nvme0n1", fake_link)
+            symlink_or_skip(self, "/dev/nvme0n1", fake_link)
             with self.assertRaises(SafetyViolationError):
                 validate_target_device(str(fake_link), devices=[usb, os_nvme])
 
             part_link = Path(tmp) / "part-link"
-            os.symlink("/dev/sdb1", part_link)
+            symlink_or_skip(self, "/dev/sdb1", part_link)
             with self.assertRaises(SafetyViolationError):
                 validate_target_device(str(part_link), devices=[usb, os_nvme])
 

@@ -69,7 +69,7 @@ Architecture: all
 Installed-Size: $INSTALLED_SIZE
 Maintainer: NiceMank <https://github.com/NiceMank/BootForge>
 Homepage: https://github.com/NiceMank/BootForge
-Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-4.0, gir1.2-adw-1, adwaita-icon-theme, librsvg2-common, pkexec | policykit-1, 7zip | p7zip-full, parted, gdisk, dosfstools, ntfs-3g, exfatprogs, e2fsprogs, util-linux, udisks2
+Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.5), adwaita-icon-theme (>= 43), librsvg2-common (>= 2.52), pkexec | policykit-1, 7zip | p7zip-full, parted, gdisk, dosfstools, ntfs-3g, exfatprogs, e2fsprogs, util-linux, udisks2
 Recommends: wimtools, qemu-system-x86, ovmf, mtools, xorriso, smartmontools
 Description: Création de clés USB démarrables Windows et Linux sous Linux
  Interface graphique native GTK4/Libadwaita permettant de créer des clés USB

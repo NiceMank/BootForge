@@ -14,12 +14,17 @@ gi.require_version("Gio", "2.0")
 
 from gi.repository import Adw, Gdk, Gio, Gtk
 
-from engine.disk_utils import plan_partition_layout, sanitize_volume_label
+from engine.disk_utils import build_device_identity, plan_partition_layout, sanitize_volume_label, verify_device_identity
 from engine.i18n import get_current_language, t
 from engine.ventoy_manager import build_ventoy_json
 from bootforge_ui.backend import read_ventoy_state_on_device, run_async
 from bootforge_ui.theme import esc, format_bytes, make_icon_button, set_button_text
-from bootforge_ui.widgets import PartitionMapWidget, present_confirm_destroy_dialog
+from bootforge_ui.widgets import (
+    PartitionMapWidget,
+    present_confirm_destroy_dialog,
+    present_confirm_empty_serial_dialog,
+    present_confirm_remove_isos_dialog,
+)
 
 
 class MultiBootView(Gtk.Box):
@@ -43,7 +48,8 @@ class MultiBootView(Gtk.Box):
 
         self._simple_mode = True
         self._syncing_controls = False
-        self._last_read_device = ""
+        self._last_read_device_id: Optional[Dict[str, Any]] = None
+        self._scan_gen = 0
         self._entries: List[Dict[str, Any]] = []
         self._remove_relpaths: List[str] = []
         self._action_mode = "ventoy_install"
@@ -81,8 +87,8 @@ class MultiBootView(Gtk.Box):
 
         self._row_update = Adw.ActionRow(
             use_markup=False,
-            title="Mettre à jour Ventoy uniquement",
-            subtitle="Actualise le chargeur VTOYEFI sans toucher aux images ISO déjà copiées",
+            title=t("ui_083"),
+            subtitle=t("ui_008"),
         )
         self._row_update.add_prefix(self._rad_update)
         self._row_update.set_activatable_widget(self._rad_update)
@@ -109,20 +115,20 @@ class MultiBootView(Gtk.Box):
 
         self._sw_sb = Adw.SwitchRow(
             use_markup=False,
-            title="Prise en charge Secure Boot (VTOYEFI)",
-            subtitle="Recommandé pour démarrer sur les ordinateurs UEFI récents",
+            title=t("ventoy_secureboot_chk"),
+            subtitle=t("ui_107"),
         )
         self._sw_sb.set_active(True)
         self._grp_cont.add(self._sw_sb)
 
-        self._entry_label = Adw.EntryRow(use_markup=False, title="Nom du volume (exFAT)")
+        self._entry_label = Adw.EntryRow(use_markup=False, title=t("ui_088"))
         self._entry_label.set_text("Ventoy")
         self._grp_cont.add(self._entry_label)
 
         self._spin_reserve = Adw.SpinRow.new_with_range(0, 16384, 256)
         self._spin_reserve.set_use_markup(False)
-        self._spin_reserve.set_title("Espace non alloué en fin de clé (Mio)")
-        self._spin_reserve.set_subtitle("0 = utiliser toute la capacité de la clé")
+        self._spin_reserve.set_title(t("ui_059"))
+        self._spin_reserve.set_subtitle(t("ui_002"))
         self._spin_reserve.set_value(0)
         self._spin_reserve.connect("notify::value", lambda *_: self.refresh_partition_map())
         self._grp_cont.add(self._spin_reserve)
@@ -133,8 +139,8 @@ class MultiBootView(Gtk.Box):
 
         self._sw_win_simple = Adw.SwitchRow(
             use_markup=False,
-            title="Faciliter l’installation de Windows 11",
-            subtitle="Évite les blocages matériels (TPM / Secure Boot) et l’obligation de compte Microsoft",
+            title=t("ui_062"),
+            subtitle=t("ui_126"),
         )
         self._sw_win_simple.set_active(True)
         self._sw_win_simple.connect("notify::active", self._on_simple_win_toggled)
@@ -142,7 +148,7 @@ class MultiBootView(Gtk.Box):
 
         self._sw_win_hw = Adw.SwitchRow(
             use_markup=False,
-            title="Ignorer TPM 2.0, Secure Boot et RAM",
+            title=t("ui_072"),
             subtitle="VTOY_WIN11_BYPASS_CHECK dans ventoy.json",
         )
         self._sw_win_hw.set_active(True)
@@ -150,7 +156,7 @@ class MultiBootView(Gtk.Box):
 
         self._sw_win_nro = Adw.SwitchRow(
             use_markup=False,
-            title="Autoriser un compte local Windows 11",
+            title=t("ui_027"),
             subtitle="VTOY_WIN11_BYPASS_NRO dans ventoy.json",
         )
         self._sw_win_nro.set_active(True)
@@ -158,18 +164,18 @@ class MultiBootView(Gtk.Box):
 
         self._sw_tree = Adw.SwitchRow(
             use_markup=False,
-            title="Afficher le menu en arborescence",
+            title=t("ui_009"),
             subtitle="VTOY_DEFAULT_MENU_MODE (TreeView)",
         )
         self._sw_filter = Adw.SwitchRow(
             use_markup=False,
-            title="Masquer les fichiers cachés (._*)",
+            title=t("ventoy_filter_chk"),
             subtitle="VTOY_FILT_DOT_UNDERSCORE_FILE",
         )
         self._sw_filter.set_active(True)
         self._spin_timeout = Adw.SpinRow.new_with_range(0, 120, 5)
         self._spin_timeout.set_use_markup(False)
-        self._spin_timeout.set_title("Délai de démarrage automatique (s)")
+        self._spin_timeout.set_title(t("ui_047"))
         self._spin_timeout.set_subtitle("0 = attendre le choix manuel au menu")
         self._spin_timeout.set_value(0)
 
@@ -197,10 +203,10 @@ class MultiBootView(Gtk.Box):
         self._btn_read_usb = make_icon_button(t("ventoy_btn_read_usb"), "view-refresh-symbolic")
         self._btn_read_usb.connect("clicked", lambda *_: self._read_usb_state(notify=True))
 
-        self._btn_json = make_icon_button("Aperçu JSON", "utilities-terminal-symbolic")
+        self._btn_json = make_icon_button(t("ventoy_btn_json"), "utilities-terminal-symbolic")
         self._btn_json.connect("clicked", self._open_json_preview)
 
-        self._btn_add = make_icon_button("Ajouter", "list-add-symbolic", ("suggested-action",))
+        self._btn_add = make_icon_button(t("ui_010"), "list-add-symbolic", ("suggested-action",))
         self._btn_add.connect("clicked", self._pick_isos)
 
         qbtn_row.append(self._btn_read_usb)
@@ -408,23 +414,31 @@ class MultiBootView(Gtk.Box):
             self._syncing_controls = False
 
     def on_device_changed(self) -> None:
-        self._on_device_changed_reset()
         dev = self._get_device()
+        new_id = build_device_identity(dev) if dev else None
+        dev_changed = new_id != self._last_read_device_id
+        if dev_changed:
+            self._scan_gen += 1
+            self._entries = [e for e in self._entries if not e.get("on_usb")]
+            self._remove_relpaths.clear()
+            self._rebuild_queue_list()
+        self._on_device_changed_reset(preserve_mode=not dev_changed)
         if dev and dev.get("ventoy_detected"):
-            if dev["path"] != self._last_read_device:
-                self._last_read_device = dev["path"]
+            if dev_changed:
+                self._last_read_device_id = new_id
                 self._read_usb_state(notify=False)
         else:
-            self._last_read_device = ""
+            self._last_read_device_id = None
 
-    def _on_device_changed_reset(self) -> None:
+    def _on_device_changed_reset(self, preserve_mode: bool = False) -> None:
         dev = self._get_device()
         has_ventoy = bool(dev and dev.get("ventoy_detected"))
         self._row_apply.set_sensitive(has_ventoy)
         self._row_update.set_sensitive(has_ventoy)
         self._btn_read_usb.set_sensitive(has_ventoy and not self._is_busy())
         if has_ventoy:
-            self._rad_apply.set_active(True)
+            if not preserve_mode or (not self._rad_apply.get_active() and not self._rad_update.get_active() and not self._rad_install.get_active()):
+                self._rad_apply.set_active(True)
         else:
             self._rad_install.set_active(True)
             self._entries = [e for e in self._entries if not e.get("on_usb")]
@@ -465,7 +479,7 @@ class MultiBootView(Gtk.Box):
         self._part_map.set_layout(segs, title="Partitions Ventoy (exFAT + VTOYEFI)", badge=badge)
 
     def _pick_isos(self, *_args: Any) -> None:
-        dlg = Gtk.FileDialog(title="Ajouter des fichiers .iso ou .img")
+        dlg = Gtk.FileDialog(title=t("ui_011"))
         ff = Gtk.FileFilter()
         ff.set_name("Images disque (ISO, IMG, WIM, VHD)")
         for pat in ("*.iso", "*.ISO", "*.img", "*.IMG", "*.wim", "*.vhd", "*.vhdx"):
@@ -542,14 +556,21 @@ class MultiBootView(Gtk.Box):
         dev = self._get_device()
         if not dev or not dev.get("ventoy_detected"):
             return
-        self._last_read_device = dev["path"]
+        self._scan_gen += 1
+        req_gen = self._scan_gen
+        target_path = dev["path"]
+        target_id = build_device_identity(dev)
+        self._last_read_device_id = target_id
         self._btn_read_usb.set_sensitive(False)
-        self._on_log("info", f"Lecture de la partition Ventoy sur {dev['path']}...")
+        self._on_log("info", f"Lecture de la partition Ventoy sur {target_path}...")
 
         def _do() -> Dict[str, Any]:
-            return read_ventoy_state_on_device(dev["path"])
+            return read_ventoy_state_on_device(target_path)
 
         def _ok(state: Dict[str, Any]) -> None:
+            cur = self._get_device()
+            if req_gen != self._scan_gen or not cur or build_device_identity(cur) != target_id:
+                return
             self._btn_read_usb.set_sensitive(True)
             vjson = state.get("ventoy_json") or {}
             alias_map = {a["image"]: a["alias"] for a in vjson.get("menu_alias") or [] if "image" in a and "alias" in a}
@@ -588,6 +609,9 @@ class MultiBootView(Gtk.Box):
                 self._on_toast(f"Clé lue : {len(usb_items)} système(s) trouvé(s).")
 
         def _err(msg: str) -> None:
+            cur = self._get_device()
+            if req_gen != self._scan_gen or not cur or build_device_identity(cur) != target_id:
+                return
             self._btn_read_usb.set_sensitive(True)
             if notify:
                 self._on_toast(msg)
@@ -660,8 +684,8 @@ class MultiBootView(Gtk.Box):
                 if self._simple_mode:
                     win_sw = Adw.SwitchRow(
                         use_markup=False,
-                        title="Faciliter l’installation Windows",
-                        subtitle="Évite les blocages matériels et le compte Microsoft obligatoire",
+                        title=t("ui_061"),
+                        subtitle=t("ui_127"),
                     )
                     win_sw.set_active(entry.get("unattend_profile", "bypass") != "none")
                     win_sw.connect(
@@ -696,7 +720,7 @@ class MultiBootView(Gtk.Box):
                 if self._simple_mode:
                     spin_gb = Adw.SpinRow.new_with_range(0, 16, 1)
                     spin_gb.set_use_markup(False)
-                    spin_gb.set_title("Espace pour garder vos fichiers (Go)")
+                    spin_gb.set_title(t("ui_060"))
                     spin_gb.set_subtitle(entry.get("existing_persist") or "0 = démarrage classique sans sauvegarde")
                     spin_gb.set_value(round(float(entry.get("persist_mb", 0)) / 1024.0))
                     spin_gb.connect(
@@ -820,19 +844,19 @@ class MultiBootView(Gtk.Box):
         txt = json.dumps(doc, indent=2, ensure_ascii=False)
 
         dlg = Adw.Dialog()
-        dlg.set_title("Aperçu /ventoy/ventoy.json")
+        dlg.set_title(t("dialog_json_title"))
         dlg.set_content_width(600)
         dlg.set_content_height(520)
 
         toolbar = Adw.ToolbarView()
         hdr = Adw.HeaderBar()
-        cp = make_icon_button("Copier", "edit-copy-symbolic")
+        cp = make_icon_button(t("toolbox_btn_copy"), "edit-copy-symbolic")
 
         def _copy(*_a: Any) -> None:
             disp = Gdk.Display.get_default()
             if disp:
                 disp.get_clipboard().set(txt)
-            self._on_toast("Configuration copiée.")
+            self._on_toast(t("ui_036"))
 
         cp.connect("clicked", _copy)
         hdr.pack_end(cp)
@@ -893,11 +917,15 @@ class MultiBootView(Gtk.Box):
         if not dev or dev.get("is_system_disk"):
             return
 
+        expected_id = build_device_identity(dev)
+        has_serial = bool(expected_id.get("serial"))
         payload = self._collect_ventoy_payload()
         scheme = "gpt" if (self._simple_mode or self._combo_scheme.get_selected() == 0) else "mbr"
         job = {
             "action": self._action_mode,
             "device": dev["path"],
+            "expected_device_identity": expected_id,
+            "allow_empty_serial": False,
             "scheme": scheme,
             "secure_boot": True if self._simple_mode else self._sw_sb.get_active(),
             "reserve_mb": 0 if self._simple_mode else int(self._spin_reserve.get_value()),
@@ -909,6 +937,21 @@ class MultiBootView(Gtk.Box):
             self._on_start_job(job, True)
             return
 
+        def _confirm_and_start() -> None:
+            cur_dev = self._get_device()
+            if not cur_dev:
+                self._on_toast(t("device_swapped_error"))
+                return
+            allow_empty_sn = not has_serial
+            job["allow_empty_serial"] = allow_empty_sn
+            try:
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+            except Exception:
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        removed = list(payload.get("remove_isos") or [])
         if self._action_mode == "ventoy_install":
             op_label = "Préparation multi-systèmes" if self._simple_mode else f"Installation Ventoy ({scheme.upper()})"
             present_confirm_destroy_dialog(
@@ -916,8 +959,12 @@ class MultiBootView(Gtk.Box):
                 dev,
                 op_label,
                 f"{len(payload['add_isos'])} système(s) à copier après préparation",
-                lambda: self._on_start_job(job, False),
+                _confirm_and_start,
                 simple_mode=self._simple_mode,
             )
+        elif removed:
+            present_confirm_remove_isos_dialog(self, dev, removed, _confirm_and_start)
+        elif not has_serial:
+            present_confirm_empty_serial_dialog(self, dev, _confirm_and_start)
         else:
-            self._on_start_job(job, False)
+            _confirm_and_start()

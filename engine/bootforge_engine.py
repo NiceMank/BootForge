@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -33,15 +34,27 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from engine.disk_utils import (
     SafetyViolationError,
+    build_device_identity,
     check_system_dependencies,
     list_block_devices,
     plan_partition_layout,
     sanitize_volume_label,
     validate_paths_not_on_device,
     validate_target_device,
+    verify_device_identity,
 )
 from engine.iso_inspector import compute_hashes, inspect_image
 from engine.net_security import GITHUB_ALLOWED_HOSTS, download_https_atomic
+import atexit as _atexit
+from engine.proc_control import (
+    capture_linux_descendants,
+    enable_linux_child_subreaper,
+    get_global_registry,
+    is_cancel_file_triggered,
+    popen_new_group_kwargs,
+    terminate_process_tree,
+    terminate_untracked_descendants,
+)
 from engine.unattend_builder import build_autounattend_xml
 from engine.ventoy_manager import (
     SAFE_SCRIPT_NAME_RE,
@@ -55,17 +68,150 @@ from engine.ventoy_manager import (
 
 
 _EVENT_LOG_FP = None
-_ACTIVE_SUBPROC: Optional[subprocess.Popen[str]] = None
+_PROC_REGISTRY = get_global_registry()
+_ACTIVE_CANCEL_FILE: Optional[str] = None
+_CANCEL_STOP_WATCH = threading.Event()
 
 
-def _forward_sigterm(_signum: int, _frame: Any) -> None:
-    proc = _ACTIVE_SUBPROC
-    if proc is not None and proc.poll() is None:
+_STOP_SIGNAL_NUM = 0
+_STOP_WAKE_R: Optional[int] = None
+_STOP_WAKE_W: Optional[int] = None
+_STOP_REAPER_STARTED = False
+_STOP_CLEANUP_ACTIVE = False
+_STOP_CLEANUP_DONE = False
+_STOP_CLEANUP_OWNER: Optional[int] = None
+_STOP_CLEANUP_DONE_EVENT = threading.Event()
+
+
+def _reap_all_children_on_stop(grace_sec: float = 0.8, kill_wait_sec: float = 2.0) -> None:
+    """Synchronously capture descendants BEFORE killing leaders, then stop all registered groups and descendants."""
+    global _STOP_CLEANUP_ACTIVE, _STOP_CLEANUP_DONE, _STOP_CLEANUP_OWNER
+    cur_tid = threading.get_ident()
+    if _STOP_CLEANUP_ACTIVE:
+        if _STOP_CLEANUP_OWNER != cur_tid:
+            _STOP_CLEANUP_DONE_EVENT.wait(timeout=grace_sec + kill_wait_sec + 1.5)
+        return
+    _STOP_CLEANUP_ACTIVE = True
+    _STOP_CLEANUP_OWNER = cur_tid
+    _STOP_CLEANUP_DONE_EVENT.clear()
+    try:
+        # Capture the entire descendant tree BEFORE terminating registered leaders so setsid
+        # grandchildren cannot escape by reparenting to PID 1 once their leader exits.
+        pre_captured = capture_linux_descendants([os.getpid()])
+        _PROC_REGISTRY.terminate_all(grace_sec=grace_sec, kill_wait_sec=kill_wait_sec)
+        terminate_untracked_descendants(
+            grace_sec=min(grace_sec, 0.35),
+            kill_wait_sec=kill_wait_sec,
+            force_kill_check=lambda: _PROC_REGISTRY._force_kill,
+            pre_captured=pre_captured,
+        )
+        _STOP_CLEANUP_DONE = True
+    finally:
+        _STOP_CLEANUP_OWNER = None
+        _STOP_CLEANUP_ACTIVE = False
+        _STOP_CLEANUP_DONE_EVENT.set()
+
+
+def _atexit_reap_on_stop() -> None:
+    if _STOP_SIGNAL_NUM and not _STOP_CLEANUP_DONE:
+        _reap_all_children_on_stop(grace_sec=0.5, kill_wait_sec=2.0)
+
+
+_atexit.register(_atexit_reap_on_stop)
+
+
+def _ensure_stop_reaper() -> None:
+    global _STOP_WAKE_R, _STOP_WAKE_W, _STOP_REAPER_STARTED
+    if _STOP_REAPER_STARTED or os.name != "posix":
+        return
+    enable_linux_child_subreaper()
+    try:
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        os.set_blocking(w_fd, False)
+        _STOP_WAKE_R, _STOP_WAKE_W = r_fd, w_fd
+    except OSError:
+        return
+
+    def _reap_on_stop() -> None:
+        import select
+
+        assert _STOP_WAKE_R is not None
+        while True:
+            try:
+                select.select([_STOP_WAKE_R], [], [], 1.0)
+                if _STOP_SIGNAL_NUM:
+                    try:
+                        os.read(_STOP_WAKE_R, 64)
+                    except OSError:
+                        pass
+                    _reap_all_children_on_stop(grace_sec=0.8, kill_wait_sec=2.0)
+                    return
+            except OSError:
+                return
+
+    threading.Thread(target=_reap_on_stop, daemon=True, name="bootforge-stop-reaper").start()
+    _STOP_REAPER_STARTED = True
+
+
+def _is_job_cancelled() -> bool:
+    if _STOP_SIGNAL_NUM:
+        _PROC_REGISTRY.request_cancel()
+        return True
+    if _PROC_REGISTRY.is_cancelled():
+        return True
+    if _ACTIVE_CANCEL_FILE and is_cancel_file_triggered(_ACTIVE_CANCEL_FILE):
+        _PROC_REGISTRY.request_cancel()
+        return True
+    return False
+
+
+def _check_cancelled() -> None:
+    if _is_job_cancelled():
+        raise InterruptedError("Opération annulée par l'utilisateur.")
+
+
+def _handle_stop_signal(signum: int, _frame: Any) -> None:
+    """Async-signal-safe handler: NO locks, NO sleeps, NO subprocess calls.
+
+    On a second signal while unwinding/cleaning up, accelerates SIGKILL via lock-free flag
+    instead of raising a second SystemExit that would abort child termination.
+    """
+    global _STOP_SIGNAL_NUM
+    if _STOP_CLEANUP_ACTIVE or _STOP_SIGNAL_NUM:
+        _PROC_REGISTRY.request_force_kill()
+        return
+    _STOP_SIGNAL_NUM = int(signum)
+    if _STOP_WAKE_W is not None:
         try:
-            proc.terminate()
+            os.write(_STOP_WAKE_W, b"1")
         except OSError:
             pass
-    raise SystemExit(143)
+    code = 130 if signum == getattr(signal, "SIGINT", 2) else 143
+    raise SystemExit(code)
+
+
+def _forward_sigterm(signum: int, frame: Any) -> None:
+    _handle_stop_signal(signum, frame)
+
+
+def _start_cancel_watcher(cancel_file: Optional[str]) -> Optional[threading.Thread]:
+    _ensure_stop_reaper()
+    global _ACTIVE_CANCEL_FILE
+    _ACTIVE_CANCEL_FILE = cancel_file or None
+    _CANCEL_STOP_WATCH.clear()
+    if not cancel_file:
+        return None
+
+    def _watch() -> None:
+        while not _CANCEL_STOP_WATCH.wait(0.08):
+            if is_cancel_file_triggered(cancel_file):
+                _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+                return
+
+    th = threading.Thread(target=_watch, daemon=True)
+    th.start()
+    return th
 
 
 def set_event_log_path(log_path: Optional[str]) -> None:
@@ -105,13 +251,22 @@ def emit_log(level: str, message: str) -> None:
     emit("log", level=level, message=message)
 
 
-def run_cmd(cmd: List[str], check: bool = True, stdin_data: Optional[str] = None) -> subprocess.CompletedProcess:
+def run_cmd(
+    cmd: List[str],
+    check: bool = True,
+    stdin_data: Optional[str] = None,
+    timeout: Optional[float] = None,
+) -> subprocess.CompletedProcess:
     emit_log("cmd", f"$ {' '.join(cmd)}")
-    proc = subprocess.run(
+    effective_timeout = timeout
+    if effective_timeout is None and cmd and os.path.basename(cmd[0]) in ("umount", "udevadm", "blockdev", "partprobe"):
+        effective_timeout = 30.0
+    proc = _PROC_REGISTRY.run_managed(
         cmd,
-        input=stdin_data,
+        stdin_data=stdin_data,
         capture_output=True,
         text=True,
+        timeout=effective_timeout,
         check=False,
     )
     if proc.stdout:
@@ -181,19 +336,33 @@ def _safe_umount_cleanup(mnt_dir: str) -> None:
             pass
 
 
-def _copy_dir_no_symlinks(src_dir: str, dst_dir: Path) -> None:
-    """Recursively copy driver directory while skipping symlinks to avoid host file leakage."""
-    src_root = Path(os.path.realpath(src_dir))
-    for root, dirs, files in os.walk(src_root, followlinks=False):
-        dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-        rel = Path(root).relative_to(src_root)
-        target_sub = dst_dir / rel
-        target_sub.mkdir(parents=True, exist_ok=True)
-        for fn in files:
-            sf = Path(root) / fn
-            if sf.is_symlink() or not sf.is_file():
-                continue
-            shutil.copy2(sf, target_sub / fn)
+def _copy_dir_no_symlinks(src_dir: str, dst_dir: Path) -> List[str]:
+    """Recursively copy driver directory in cancelable chunks while logging skipped symlinks and fsyncing."""
+    from engine.proc_control import copy_drivers_dir_cancelable
+
+    return copy_drivers_dir_cancelable(
+        src_dir,
+        dst_dir,
+        cancel_check=_is_job_cancelled,
+        emit_log_fn=emit_log,
+    )
+
+
+def _copy_file_with_cancel(src: Path, dst: Path, chunk_size: int = 1024 * 1024) -> int:
+    """Copy a file/image in chunks, aborting immediately on cancel and fsyncing output."""
+    _check_cancelled()
+    copied = 0
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        while True:
+            _check_cancelled()
+            buf = fin.read(chunk_size)
+            if not buf:
+                break
+            fout.write(buf)
+            copied += len(buf)
+        fout.flush()
+        os.fsync(fout.fileno())
+    return copied
 
 
 def _validate_raw_image_fits_device(image_path: str, dev_size_bytes: int) -> None:
@@ -213,7 +382,8 @@ def _write_raw_stream_to_device(
     stage: str = "dd",
     action_label: str = "Écriture DD",
 ) -> None:
-    """Stream raw, .gz, or .xz disk image to block device with accurate progress & fsync."""
+    """Stream raw, .gz, or .xz disk image to block device with cancel checks, progress & fsync."""
+    _check_cancelled()
     _validate_raw_image_fits_device(image_path, dev_size_bytes)
     lower_name = image_path.lower()
     comp_size = max(os.path.getsize(image_path), 1)
@@ -237,6 +407,7 @@ def _write_raw_stream_to_device(
         try:
             with open(device_path, "wb") as fout:
                 while True:
+                    _check_cancelled()
                     buf = stream_ctx.read(chunk_size)
                     if not buf:
                         break
@@ -299,8 +470,93 @@ def ensure_uefi_ntfs_image() -> Path:
     )
 
 
+def validate_and_plan_ventoy_isos(
+    add_isos: List[str],
+    remove_isos: List[str],
+    vroot: Path,
+    free_bytes: int,
+    extra_needed_bytes: int = 0,
+    emit_log_fn: Optional[Any] = None,
+) -> tuple[List[tuple[Path, Path, int]], int]:
+    """Validate Ventoy ISO sources, detect basename collisions, and verify net free space BEFORE mutating.
+
+    Returns (copy_plan, total_bytes_to_copy).
+    """
+    import errno
+
+    def _fmt_bytes_short(n: int) -> str:
+        if n < 1024:
+            return f"{n} o"
+        if n < 1024 * 1024:
+            return f"{n / 1024:.1f} Ko"
+        if n < 1024**3:
+            return f"{n / (1024**2):.1f} Mo"
+        return f"{n / (1024**3):.2f} Go"
+
+    seen_names: Dict[str, str] = {}
+    copy_plan: List[tuple[Path, Path, int]] = []
+    reclaimed_bytes = 0
+    vroot_resolved = vroot.resolve()
+
+    # Deduplicate removed ISOs so duplicates are never double-counted
+    remove_norms = set()
+    seen_remove_files: set[Path] = set()
+    for rel in remove_isos:
+        norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
+        remove_norms.add(norm.lower())
+        target_file = (vroot_resolved / norm).resolve()
+        if (
+            target_file != vroot_resolved
+            and target_file.is_relative_to(vroot_resolved)
+            and target_file.is_file()
+            and target_file not in seen_remove_files
+        ):
+            seen_remove_files.add(target_file)
+            reclaimed_bytes += target_file.stat().st_size
+
+    needed_bytes = max(0, extra_needed_bytes)
+    for raw_p in add_isos:
+        src_p = Path(os.path.realpath(str(raw_p)))
+        if not src_p.is_file():
+            raise FileNotFoundError(f"Image ISO introuvable : {raw_p}")
+        key = src_p.name.lower()
+        if key in seen_names:
+            raise ValueError(
+                f"Collision de nom de fichier ISO ({src_p.name}) : {seen_names[key]} et {src_p}."
+            )
+        seen_names[key] = str(src_p)
+        src_size = src_p.stat().st_size
+        dst_p = vroot / src_p.name
+
+        if dst_p.is_file():
+            dst_size = dst_p.stat().st_size
+            # Truly identical only when BOTH size AND SHA-256 match (and not queued for removal)
+            if dst_size == src_size and key not in remove_norms:
+                if _file_sha256(src_p) == _file_sha256(dst_p):
+                    if emit_log_fn is not None:
+                        emit_log_fn("info", f"ISO déjà présente à l’identique (SHA-256 vérifié), non recopiée : {src_p.name}")
+                    continue
+            # Atomic copy writes a full .part alongside existing dst_p before os.replace:
+            # do NOT credit dst_size as free space before copying!
+
+        copy_plan.append((src_p, dst_p, src_size))
+        needed_bytes += src_size
+
+    net_needed = max(0, needed_bytes - reclaimed_bytes)
+    if net_needed > free_bytes:
+        raise OSError(
+            errno.ENOSPC,
+            f"Espace insuffisant sur la partition Ventoy ({_fmt_bytes_short(net_needed)} nets requis au pic atomique, {_fmt_bytes_short(free_bytes)} libres).",
+            str(vroot),
+        )
+    total_to_copy = sum(item[2] for item in copy_plan)
+    return copy_plan, total_to_copy
+
+
 def copy_with_progress(src: Path, dst: Path, base_pct: float, span_pct: float, label: str) -> None:
-    """Copy a large file (e.g. ISO or .img) with real-time throughput & progress events."""
+    """Atomically copy a large file via exclusive temp + fsync + os.replace (never truncates existing dst)."""
+    from engine.proc_control import fsync_directory
+
     total = src.stat().st_size
     copied = 0
     chunk_size = 4 * 1024 * 1024
@@ -308,29 +564,49 @@ def copy_with_progress(src: Path, dst: Path, base_pct: float, span_pct: float, l
     last_emit = t0
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(src, "rb") as fin, open(dst, "wb") as fout:
-        while True:
-            buf = fin.read(chunk_size)
-            if not buf:
-                break
-            fout.write(buf)
-            copied += len(buf)
-            now = time.monotonic()
-            if now - last_emit >= 0.25 or copied == total:
-                elapsed = max(now - t0, 0.001)
-                speed = copied / elapsed
-                pct = base_pct + (copied / max(total, 1)) * span_pct
-                mb_done = copied / (1024 * 1024)
-                mb_tot = total / (1024 * 1024)
-                emit_progress(
-                    pct,
-                    "copying",
-                    f"{label} : {mb_done:.0f} / {mb_tot:.0f} Mo ({speed / (1024*1024):.1f} Mo/s)",
-                    speed_bps=speed,
-                )
-                last_emit = now
-        fout.flush()
-        os.fsync(fout.fileno())
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".part", dir=str(dst.parent))
+    tmp_p = Path(tmp_name)
+    try:
+        with open(src, "rb") as fin, os.fdopen(fd, "wb") as fout:
+            fd = -1
+            while True:
+                _check_cancelled()
+                buf = fin.read(chunk_size)
+                if not buf:
+                    break
+                fout.write(buf)
+                copied += len(buf)
+                now = time.monotonic()
+                if now - last_emit >= 0.25 or copied == total:
+                    elapsed = max(now - t0, 0.001)
+                    speed = copied / elapsed
+                    pct = base_pct + (copied / max(total, 1)) * span_pct
+                    mb_done = copied / (1024 * 1024)
+                    mb_tot = total / (1024 * 1024)
+                    emit_progress(
+                        pct,
+                        "copying",
+                        f"{label} : {mb_done:.0f} / {mb_tot:.0f} Mo ({speed / (1024*1024):.1f} Mo/s)",
+                        speed_bps=speed,
+                    )
+                    last_emit = now
+            fout.flush()
+            os.fsync(fout.fileno())
+        if copied != total:
+            raise OSError(f"Copie incomplète pour {dst.name} ({copied} / {total} octets).")
+        os.replace(tmp_p, dst)
+        fsync_directory(dst.parent)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def copy_tree_with_progress(
@@ -339,33 +615,92 @@ def copy_tree_with_progress(
     base_pct: float,
     span_pct: float,
     exclude_path: Optional[Path] = None,
-) -> None:
-    """Copy extracted ISO file tree cleanly with byte-accurate progress telemetry."""
+    check_case_collisions: bool = True,
+) -> List[str]:
+    """Copy extracted ISO file tree safely, logging skipped entries, checking FAT file/dir case collisions, preserving empty dirs & metadata, and fsyncing."""
     all_files: List[tuple[Path, Path, int]] = []
+    all_dirs: List[tuple[Path, Path]] = []
+    empty_dirs: List[Path] = []
+    skipped: List[str] = []
+    seen_case_entries: Dict[str, str] = {}
     total_bytes = 0
-    for root, dirs, files in os.walk(src_dir, followlinks=False):
-        dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+
+    def _on_walk_err(exc: OSError) -> None:
+        bad = getattr(exc, "filename", None) or str(src_dir)
+        try:
+            rel_bad = str(Path(bad).relative_to(src_dir))
+        except ValueError:
+            rel_bad = str(bad)
+        from engine.i18n import t as _t
+
+        skipped.append(rel_bad)
+        emit_log("warn", _t("copy_walk_err", path=rel_bad, err=exc))
+
+    for root, dirs, files in os.walk(src_dir, followlinks=False, onerror=_on_walk_err):
         rel_root = Path(root).relative_to(src_dir)
-        (dst_dir / rel_root).mkdir(parents=True, exist_ok=True)
+        kept_dirs: List[str] = []
+        for d in dirs:
+            dp = Path(root) / d
+            rel_d = rel_root / d
+            if dp.is_symlink():
+                skipped.append(str(rel_d))
+                emit_log("warn", f"Lien symbolique (dossier) ignoré : {rel_d}")
+                continue
+            if check_case_collisions:
+                dkey = str(rel_d).lower()
+                if dkey in seen_case_entries:
+                    raise ValueError(
+                        f"Collision de casse détectée (incompatible FAT/exFAT) : {seen_case_entries[dkey]} vs {rel_d}"
+                    )
+                seen_case_entries[dkey] = str(rel_d)
+            all_dirs.append((dp, dst_dir / rel_d))
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+
+        if rel_root != Path(".") and not dirs and not files:
+            empty_dirs.append(dst_dir / rel_root)
+
         for fname in files:
             sfile = Path(root) / fname
-            if sfile.is_symlink() or not sfile.is_file():
-                continue
             if exclude_path is not None and sfile == exclude_path:
                 continue
-            dfile = dst_dir / rel_root / fname
+            rel_file = rel_root / fname
+            if sfile.is_symlink():
+                skipped.append(str(rel_file))
+                emit_log("warn", f"Lien symbolique ignoré (sécurité boot) : {rel_file}")
+                continue
+            if not sfile.is_file():
+                skipped.append(str(rel_file))
+                emit_log("warn", f"Entrée non régulière ignorée : {rel_file}")
+                continue
+            if check_case_collisions:
+                key = str(rel_file).lower()
+                if key in seen_case_entries:
+                    raise ValueError(
+                        f"Collision de casse détectée (incompatible FAT/exFAT) : {seen_case_entries[key]} vs {rel_file}"
+                    )
+                seen_case_entries[key] = str(rel_file)
+            dfile = dst_dir / rel_file
             fsize = sfile.stat().st_size
             all_files.append((sfile, dfile, fsize))
             total_bytes += fsize
+
+    for ed in empty_dirs:
+        _check_cancelled()
+        ed.mkdir(parents=True, exist_ok=True)
 
     copied_bytes = 0
     t0 = time.monotonic()
     last_emit = t0
     chunk_size = 2 * 1024 * 1024
+    meta_loss_warned = 0
+    dir_meta_loss_warned = 0
 
     for sfile, dfile, _fsize in all_files:
+        dfile.parent.mkdir(parents=True, exist_ok=True)
         with open(sfile, "rb") as fin, open(dfile, "wb") as fout:
             while True:
+                _check_cancelled()
                 buf = fin.read(chunk_size)
                 if not buf:
                     break
@@ -384,7 +719,27 @@ def copy_tree_with_progress(
                     )
                     last_emit = now
             fout.flush()
+            os.fsync(fout.fileno())
+        try:
+            shutil.copystat(sfile, dfile, follow_symlinks=False)
+        except OSError:
+            meta_loss_warned += 1
+
+    for sd, dd in reversed(all_dirs):
+        if dd.is_dir():
+            try:
+                shutil.copystat(sd, dd, follow_symlinks=False)
+            except OSError:
+                dir_meta_loss_warned += 1
+
+    if meta_loss_warned:
+        emit_log("warn", f"Métadonnées fichier (mtime/mode) non préservées pour {meta_loss_warned} fichier(s) (système de fichiers cible).")
+    if dir_meta_loss_warned:
+        emit_log("warn", f"Métadonnées dossier (mtime/mode) non préservées pour {dir_meta_loss_warned} dossier(s) (système de fichiers cible).")
+    if skipped:
+        emit_log("warn", f"{len(skipped)} élément(s) ignoré(s) pendant la copie de l’arborescence.")
     emit_progress(base_pct + span_pct, "sync", "Synchronisation des tampons disques...")
+    return skipped
 
 
 def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
@@ -405,6 +760,9 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
 
     dev_info = validate_target_device(device_path)
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
     validate_paths_not_on_device(dev_info, image_path, driver_dir)
     img_info = inspect_image(image_path)
 
@@ -423,7 +781,12 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         emit_progress(100, "done", "Simulation (dry-run) validée sans écriture.")
         return
 
+    # Revalidate before unmount (do not unmount a swapped drive) AND after unmount (catch swap during unmount)
+    dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
     unmount_device_partitions(device_path)
+    dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     # Mode DD Raw (hybride Linux / .img / .img.gz / .img.xz)
     if write_mode == "dd":
@@ -523,10 +886,7 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         boot_part = part_map["uefi-ntfs"]
         run_cmd(["wipefs", "-a", boot_part], check=False)
         emit_progress(20, "bootloader", "Écriture du chargeur officiel Rufus UEFI:NTFS...")
-        with open(uefi_img, "rb") as fin, open(boot_part, "wb") as fout:
-            shutil.copyfileobj(fin, fout)
-            fout.flush()
-            os.fsync(fout.fileno())
+        _copy_file_with_cancel(uefi_img, Path(boot_part))
 
     # Extract ISO to temporary dir or direct mount ISO -> copy to USB
     tmp_iso_mnt = tempfile.mkdtemp(prefix="bf_iso_")
@@ -562,14 +922,25 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
                     f"{wim_rel_dir / 'install.wim'} dépasse 4 Go : choisissez NTFS (UEFI:NTFS) ou installez `wimtools`."
                 )
 
+        skipped_entries: List[str] = []
         if split_wim:
             # Copy everything except install.wim with chunked streaming & live speed telemetry
-            copy_tree_with_progress(iso_root, usb_root, 25.0, 35.0, exclude_path=install_wim)
+            skipped_entries = copy_tree_with_progress(iso_root, usb_root, 25.0, 35.0, exclude_path=install_wim) or []
             emit_progress(62, "wimsplit", "Découpe de install.wim vers install.swm (3.8 Go max)...")
             (usb_root / wim_rel_dir).mkdir(parents=True, exist_ok=True)
             run_cmd(["wimlib-imagex", "split", str(install_wim), str(usb_root / wim_rel_dir / "install.swm"), "3800"])
+            for swm_f in (usb_root / wim_rel_dir).glob("install*.swm"):
+                try:
+                    with open(swm_f, "rb") as _sf:
+                        os.fsync(_sf.fileno())
+                except OSError:
+                    pass
         else:
-            copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0)
+            skipped_entries = copy_tree_with_progress(iso_root, usb_root, 25.0, 65.0) or []
+
+        if skipped_entries:
+            emit("copy_warning", count=len(skipped_entries), skipped=skipped_entries[:50])
+            emit_log("warn", f"Attention : {len(skipped_entries)} élément(s) non copié(s) depuis l’image source.")
 
         # Inject Windows autounattend.xml if Windows image & tweaks enabled
         if img_info["os_family"] == "windows" and win_tweaks.get("enabled", True):
@@ -581,7 +952,9 @@ def execute_flash_direct(job: Dict[str, Any], dry_run: bool = False) -> None:
         if driver_dir and os.path.isdir(os.path.realpath(driver_dir)):
             emit_progress(94, "drivers", "Injection du dossier de pilotes ($WinPEDriver$)...")
             dest_drv = usb_root / "$WinPEDriver$"
-            _copy_dir_no_symlinks(driver_dir, dest_drv)
+            drv_skipped = _copy_dir_no_symlinks(driver_dir, dest_drv)
+            if drv_skipped:
+                emit("copy_warning", count=len(drv_skipped), skipped=drv_skipped[:50])
 
         # Enable Linux persistence boot kernel flags if persistence partition created
         if "linux-persistence" in part_map and img_info["os_family"] == "linux":
@@ -601,6 +974,9 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
     action = str(job["action"])  # ventoy_install | ventoy_update | ventoy_apply
     device_path = str(job["device"])
     dev_info = validate_target_device(device_path)
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
+    verify_device_identity(dev_info, expected_id, require_identity=not dry_run, allow_empty_serial=allow_empty_sn)
     add_isos = job.get("add_isos") or []
     validate_paths_not_on_device(dev_info, *[str(p) for p in add_isos])
 
@@ -625,12 +1001,43 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         emit_progress(100, "done", "Simulation Ventoy (dry-run) validée.")
         return
 
+    if add_isos:
+        pre_seen: Dict[str, str] = {}
+        for raw_p in add_isos:
+            sp = Path(os.path.realpath(str(raw_p)))
+            if not sp.is_file():
+                raise FileNotFoundError(f"Image ISO introuvable : {raw_p}")
+            key = sp.name.lower()
+            if key in pre_seen:
+                raise ValueError(f"Collision de nom de fichier ISO ({sp.name}) : {pre_seen[key]} et {sp}.")
+            pre_seen[key] = str(sp)
+
     if action in ("ventoy_install", "ventoy_update"):
+        # Pre-format capacity check (R2-5): verify ISOs + persistence fit on target USB minus reserved Ventoy overhead
+        persist_needed = sum(int(p.get("size_mb") or 2048) * 1024 * 1024 for p in new_persistences)
+        add_total = sum(Path(os.path.realpath(str(p))).stat().st_size for p in add_isos)
+        ventoy_efi_overhead = 32 * 1024 * 1024
+        reserved_bytes = max(0, reserve_mb) * 1024 * 1024
+        usable_est = max(0, dev_info.size_bytes - ventoy_efi_overhead - reserved_bytes)
+        if action == "ventoy_install" and (add_total + persist_needed) > usable_est:
+            import errno
+
+            req_b = add_total + persist_needed
+            raise OSError(
+                errno.ENOSPC,
+                f"Espace insuffisant sur la clé avant formatage Ventoy ({req_b / (1024**3):.2f} Go requis, ~{usable_est / (1024**3):.2f} Go exploitables).",
+                device_path,
+            )
         emit_progress(4, "ventoy-fetch", "Vérification / téléchargement de Ventoy...")
         ventoy_dir = find_cached_ventoy_dir() or download_and_extract_ventoy(
             progress_cb=lambda p, m: emit_progress(4 + p * 0.12, "ventoy-fetch", m)
         )
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        # Late revalidation AFTER unmount, immediately before destructive Ventoy2Disk.sh
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(18, "ventoy-disk", f"Exécution de Ventoy2Disk ({action}) sur {device_path}...")
 
         cmd = ["bash", str(ventoy_dir / "Ventoy2Disk.sh")]
@@ -647,12 +1054,13 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         cmd.append(device_path)
 
         stdin_answers = "y\n" if action == "ventoy_update" else "y\ny\n"
-        proc = subprocess.run(
+        proc = _PROC_REGISTRY.run_managed(
             cmd,
             cwd=str(ventoy_dir),
-            input=stdin_answers,
+            stdin_data=stdin_answers,
             capture_output=True,
             text=True,
+            timeout=600,
             check=False,
         )
         if proc.stdout:
@@ -663,6 +1071,10 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
 
         if shutil.which("udevadm"):
             run_cmd(["udevadm", "settle"], check=False)
+
+    # Revalidate identity before mounting / mutating Phase 2 (covers post-Ventoy2Disk and ventoy_apply)
+    dev_info = validate_target_device(device_path)
+    verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
 
     # Mount Ventoy data partition (partition 1) to write configs, persistence, scripts, ISOs
     data_part = resolve_partition_node(device_path, 1)
@@ -686,11 +1098,29 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
 
         vroot = Path(tmp_mnt)
         vdir = vroot / "ventoy"
+
+        # 0. Pre-validate all ISO sources, basename collisions, and net free space BEFORE any mutation
+        persist_needed = sum(int(p.get("size_mb") or 2048) * 1024 * 1024 for p in new_persistences)
+        free_bytes = shutil.disk_usage(vroot).free
+        copy_plan, total_iso_bytes = validate_and_plan_ventoy_isos(
+            [str(p) for p in add_isos],
+            [str(r) for r in remove_isos],
+            vroot,
+            free_bytes=free_bytes,
+            extra_needed_bytes=persist_needed,
+            emit_log_fn=emit_log,
+        )
+
+        # Late revalidation right before mutating the mounted Ventoy partition (all actions: install, update, apply)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+
         vdir.mkdir(parents=True, exist_ok=True)
 
         # 1. Remove requested ISOs
         vroot_resolved = vroot.resolve()
         for rel in remove_isos:
+            _check_cancelled()
             norm = normalize_ventoy_image_path(str(rel)).lstrip("/")
             target_file = (vroot_resolved / norm).resolve()
             if target_file != vroot_resolved and target_file.is_relative_to(vroot_resolved) and target_file.is_file():
@@ -741,22 +1171,13 @@ def execute_ventoy_operation(job: Dict[str, Any], dry_run: bool = False) -> None
         tmp_vj.write_text(vjson_txt, encoding="utf-8")
         os.replace(tmp_vj, vdir / "ventoy.json")
 
-        # 5. Copy new ISOs onto the Ventoy partition (pre-check available space)
-        if add_isos:
-            total_iso_bytes = sum(os.path.getsize(os.path.realpath(p)) for p in add_isos if os.path.isfile(p))
-            free_bytes = shutil.disk_usage(vroot).free
-            if total_iso_bytes > free_bytes:
-                raise OSError(
-                    f"Espace insuffisant sur la partition Ventoy ({total_iso_bytes // (1024**2)} Mo requis, {free_bytes // (1024**2)} Mo libres)."
-                )
+        # 5. Copy validated ISOs atomically onto the Ventoy partition
+        if copy_plan:
             span = 50.0
             cursor_pct = 47.0
-            for raw_p in add_isos:
-                src_p = Path(os.path.realpath(str(raw_p)))
-                if not src_p.is_file():
-                    continue
-                item_span = (src_p.stat().st_size / max(total_iso_bytes, 1)) * span
-                copy_with_progress(src_p, vroot / src_p.name, cursor_pct, item_span, f"ISO {src_p.name}")
+            for src_p, dst_p, src_size in copy_plan:
+                item_span = (src_size / max(total_iso_bytes, 1)) * span
+                copy_with_progress(src_p, dst_p, cursor_pct, item_span, f"ISO {src_p.name}")
                 cursor_pct += item_span
 
         emit_progress(98, "sync", "Synchronisation des écritures sur la clé USB...")
@@ -772,7 +1193,18 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
     """Execute USB utilities: wipe_reset, badblocks, backup_img, benchmark."""
     action = str(job["action"])
     device_path = str(job["device"])
+    is_destructive = action in ("usb_wipe_reset", "usb_restore_img") or (
+        action == "usb_badblocks" and bool(job.get("destructive", False))
+    )
+    allow_empty_sn = bool(job.get("allow_empty_serial", False))
+    expected_id = job.get("expected_device_identity")
     dev_info = validate_target_device(device_path)
+    verify_device_identity(
+        dev_info,
+        expected_id,
+        require_identity=(is_destructive and not dry_run),
+        allow_empty_serial=allow_empty_sn,
+    )
 
     if dry_run:
         emit("dry_run_plan", mode=action, device=device_path)
@@ -783,7 +1215,11 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         fs = str(job.get("filesystem") or "exfat").lower()
         scheme = str(job.get("scheme") or "gpt").lower()
         label = sanitize_volume_label(str(job.get("volume_label") or "USB_DRIVE"), fs)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(15, "wipe", f"Effacement des tables et signatures sur {device_path}...")
         run_cmd(["wipefs", "-a", device_path])
         run_cmd(["parted", "-s", device_path, "mklabel", "gpt" if scheme == "gpt" else "msdos"])
@@ -804,20 +1240,33 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         emit_progress(100, "done", "Clé USB réinitialisée à 100 % de sa capacité d'usine.")
 
     elif action == "usb_badblocks":
-        global _ACTIVE_SUBPROC
         destructive = bool(job.get("destructive", False))
+        if destructive:
+            dev_info = validate_target_device(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        if destructive:
+            dev_info = validate_target_device(device_path)
+            verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+        _check_cancelled()
         emit_progress(5, "badblocks", f"Analyse de surface {'écriture/lecture' if destructive else 'lecture seule'} sur {device_path}...")
         cmd = ["badblocks", "-s", "-v", "-b", "4096"]
         if destructive:
             cmd.append("-w")
         cmd.append(device_path)
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        _ACTIVE_SUBPROC = proc
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            **popen_new_group_kwargs(),
+        )
+        _PROC_REGISTRY.register(proc)
         bad_count = 0
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
+                _check_cancelled()
                 clean = line.strip()
                 if clean:
                     emit_log("badblocks", clean)
@@ -829,8 +1278,12 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
                         if m2:
                             bad_count = int(m2.group(1))
             rc = proc.wait()
+        except BaseException:
+            terminate_process_tree(proc, grace_sec=1.5, kill_wait_sec=2.0)
+            raise
         finally:
-            _ACTIVE_SUBPROC = None
+            _PROC_REGISTRY.unregister(proc)
+        _check_cancelled()
         if rc != 0:
             raise RuntimeError(f"badblocks a quitté avec le code {rc}")
         emit("badblocks_result", bad_blocks=bad_count)
@@ -842,49 +1295,29 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
         compress = bool(job.get("compress_gz", False))
         if not output_path.endswith((".img", ".img.gz")):
             output_path += ".img.gz" if compress else ".img"
+        backup_expected = expected_id or build_device_identity(dev_info)
         unmount_device_partitions(device_path)
+        # Late revalidation AFTER unmount, immediately before reading source device
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, backup_expected, require_identity=False, allow_empty_serial=allow_empty_sn)
         if shutil.which("blockdev"):
             run_cmd(["blockdev", "--flushbufs", device_path], check=False)
         total = dev_info.size_bytes
-        copied = 0
-        t0 = time.monotonic()
-        last_emit = t0
-        chunk_size = 4 * 1024 * 1024
-        out_p = Path(output_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        tmp_p = out_p.parent / f".{out_p.name}.part"
-        try:
-            with open(device_path, "rb") as fin, open(tmp_p, "wb") as raw_fout:
-                fout_gz = gzip.GzipFile(fileobj=raw_fout, mode="wb", compresslevel=4) if compress else None
-                target_out: Any = fout_gz if fout_gz is not None else raw_fout
-                try:
-                    while True:
-                        buf = fin.read(chunk_size)
-                        if not buf:
-                            break
-                        target_out.write(buf)
-                        copied += len(buf)
-                        now = time.monotonic()
-                        if now - last_emit >= 0.25 or copied >= total:
-                            elapsed = max(now - t0, 0.001)
-                            speed = copied / elapsed
-                            pct = (copied / max(total, 1)) * 100.0
-                            emit_progress(
-                                pct,
-                                "backup",
-                                f"Sauvegarde : {copied / (1024**3):.2f} / {total / (1024**3):.2f} Go ({speed / (1024**2):.1f} Mo/s)",
-                                speed_bps=speed,
-                            )
-                            last_emit = now
-                finally:
-                    if fout_gz is not None:
-                        fout_gz.close()
-                raw_fout.flush()
-                os.fsync(raw_fout.fileno())
-            os.replace(tmp_p, out_p)
-        except BaseException:
-            tmp_p.unlink(missing_ok=True)
-            raise
+        from engine.proc_control import write_backup_stream_atomic
+
+        write_backup_stream_atomic(
+            device_path,
+            output_path,
+            total,
+            compress_gz=compress,
+            cancel_check=_is_job_cancelled,
+            progress_cb=lambda copied, tot, speed: emit_progress(
+                (copied / max(tot, 1)) * 100.0,
+                "backup",
+                f"Sauvegarde : {copied / (1024**3):.2f} / {tot / (1024**3):.2f} Go ({speed / (1024**2):.1f} Mo/s)",
+                speed_bps=speed,
+            ),
+        )
         emit_progress(100, "done", f"Sauvegarde image créée : {output_path}")
 
     elif action == "usb_restore_img":
@@ -893,7 +1326,11 @@ def execute_toolbox_operation(job: Dict[str, Any], dry_run: bool = False) -> Non
             raise FileNotFoundError(f"Fichier image introuvable : {image_path}")
         validate_paths_not_on_device(dev_info, image_path)
         _validate_raw_image_fits_device(image_path, dev_info.size_bytes)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         unmount_device_partitions(device_path)
+        dev_info = validate_target_device(device_path)
+        verify_device_identity(dev_info, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
         emit_progress(5, "wipe", f"Effacement des signatures sur {device_path}...")
         run_cmd(["wipefs", "-a", device_path])
         emit_progress(10, "restore", "Restauration de l'image disque vers la clé USB...")
@@ -993,11 +1430,18 @@ def execute_job_file(job_path: str, dry_run: bool = False) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    if hasattr(signal, "SIGTERM"):
-        try:
-            signal.signal(signal.SIGTERM, _forward_sigterm)
-        except (ValueError, OSError):
-            pass
+    global _STOP_SIGNAL_NUM, _STOP_CLEANUP_ACTIVE, _STOP_CLEANUP_DONE
+    _STOP_SIGNAL_NUM = 0
+    _STOP_CLEANUP_ACTIVE = False
+    _STOP_CLEANUP_DONE = False
+    _PROC_REGISTRY.reset()
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handle_stop_signal)
+            except (ValueError, OSError):
+                pass
     parser = argparse.ArgumentParser(description="BootForge System Engine")
     sub = parser.add_subparsers(dest="cmd")
 
@@ -1011,6 +1455,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_hash.add_argument("path")
     p_hash.add_argument("--expected", default="")
     p_hash.add_argument("--algos", default="sha256,sha1,md5")
+    p_hash.add_argument("--cancel-file", default="")
 
     p_vstate = sub.add_parser("ventoy-state", help="Read mounted Ventoy partition state")
     p_vstate.add_argument("mount_point")
@@ -1025,10 +1470,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_job.add_argument("--job", required=True)
     p_job.add_argument("--dry-run", action="store_true")
     p_job.add_argument("--event-log", default="")
+    p_job.add_argument("--cancel-file", default="")
 
     args = parser.parse_args(argv)
     if getattr(args, "event_log", ""):
         set_event_log_path(args.event_log)
+    cancel_file = getattr(args, "cancel_file", "") or None
+    _start_cancel_watcher(cancel_file)
     try:
         if args.cmd == "devices":
             print(json.dumps(list_block_devices(), ensure_ascii=False))
@@ -1042,6 +1490,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 args.path,
                 algorithms=algos,
                 expected_hash=args.expected or None,
+                cancel_check=_is_job_cancelled,
                 progress_cb=lambda done, tot, spd: emit_progress((done / max(tot, 1)) * 100, "hash", f"Hachage {done/(1024**2):.0f}/{tot/(1024**2):.0f} Mo", spd),
             )
             emit("hash_result", result=res)
@@ -1054,12 +1503,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             cfg = json.loads(args.config)
             print(json.dumps(build_ventoy_json(cfg), indent=2, ensure_ascii=False))
         elif args.cmd == "run-job":
+            _check_cancelled()
             execute_job_file(args.job, dry_run=args.dry_run)
             emit("engine_exit", exit_code=0)
         else:
             parser.print_help()
             return 1
         return 0
+    except InterruptedError as exc:
+        _PROC_REGISTRY.terminate_all(grace_sec=1.5, kill_wait_sec=2.0)
+        emit("error", code="CANCELLED", message=str(exc) or "Opération annulée.")
+        emit("engine_exit", exit_code=143)
+        return 143
     except SafetyViolationError as exc:
         emit("error", code="SAFETY_BLOCKED", message=str(exc))
         emit("engine_exit", exit_code=2)
@@ -1069,6 +1524,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         emit("engine_exit", exit_code=1)
         return 1
     finally:
+        if _STOP_SIGNAL_NUM and not _STOP_CLEANUP_DONE:
+            _reap_all_children_on_stop(grace_sec=0.8, kill_wait_sec=2.0)
+        _CANCEL_STOP_WATCH.set()
+        global _ACTIVE_CANCEL_FILE
+        _ACTIVE_CANCEL_FILE = None
         if _EVENT_LOG_FP is not None:
             try:
                 _EVENT_LOG_FP.close()

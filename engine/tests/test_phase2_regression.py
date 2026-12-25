@@ -119,16 +119,19 @@ class Phase2RegressionTests(unittest.TestCase):
         with self.assertRaises(disk_utils.SafetyViolationError):
             disk_utils.validate_target_device("/dev/sdb", devices=[usb_ro])
 
+        from engine.proc_control import get_global_registry
+
+        reg = get_global_registry()
         # Disappeared USB (not in live lsblk output)
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout='{"blockdevices": []}', stderr="")):
+        with mock.patch.object(reg, "run_managed", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout='{"blockdevices": []}', stderr="")):
             with self.assertRaises(disk_utils.SafetyViolationError):
                 disk_utils.validate_target_device("/dev/sdb")
 
         # Corrupted lsblk JSON / timeout propagates cleanly without silent ignore
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout="{broken", stderr="")):
+        with mock.patch.object(reg, "run_managed", return_value=subprocess.CompletedProcess(["lsblk"], 0, stdout="{broken", stderr="")):
             with self.assertRaises(json.JSONDecodeError):
                 disk_utils.list_block_devices()
-        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("lsblk", 5)):
+        with mock.patch.object(reg, "run_managed", side_effect=subprocess.TimeoutExpired("lsblk", 5)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 disk_utils.validate_target_device("/dev/sdb")
 
@@ -210,6 +213,10 @@ class Phase2RegressionTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # updater.py & sign_release.py Phase 2 regressions
     # ------------------------------------------------------------------
+    @unittest.skipUnless(
+        __import__("engine.tests._guards", fromlist=["has_cryptography"]).has_cryptography(),
+        "Paquet cryptography requis",
+    )
     def test_updater_raw_sig_whitespace_small_order_url_spoof_and_install_flags(self) -> None:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -324,6 +331,10 @@ class Phase2RegressionTests(unittest.TestCase):
             updater.apply_downloaded_update(exe_p, upd_win, runner=seen_win.append)
             self.assertEqual(seen_win[0], [str(exe_p.resolve()), "/S"])
 
+    @unittest.skipUnless(
+        __import__("engine.tests._guards", fromlist=["has_cryptography"]).has_cryptography(),
+        "Paquet cryptography requis",
+    )
     def test_sign_release_keygen_safety_and_require_signature(self) -> None:
         sign_release = _load_sign_release()
 
@@ -441,18 +452,18 @@ class Phase2RegressionTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_win_backend_error_handling_lock_cleanup_badblocks_and_overflow(self) -> None:
         # 1. _run_diskpart non-zero exit & TimeoutExpired clean temp script file
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["diskpart"], 5, "ERR", "Access Denied")):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", return_value=subprocess.CompletedProcess(["diskpart"], 5, "ERR", "Access Denied")):
             with self.assertRaises(RuntimeError):
                 win_backend._run_diskpart(["select disk 2", "clean", "exit"], lambda *a: None)
-        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("diskpart", 180)):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", side_effect=subprocess.TimeoutExpired("diskpart", 180)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 win_backend._run_diskpart(["list disk"], lambda *a: None)
 
         # 2. _run_powershell_json non-zero exit & bad JSON
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["powershell"], 1, "", "PS error")):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", return_value=subprocess.CompletedProcess(["powershell"], 1, "", "PS error")):
             with self.assertRaises(RuntimeError):
                 win_backend._run_powershell_json("Get-Disk")
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["powershell"], 0, "{not-json", "")):
+        with mock.patch("engine.proc_control.ProcessRegistry.run_managed", return_value=subprocess.CompletedProcess(["powershell"], 0, "{not-json", "")):
             with self.assertRaises(json.JSONDecodeError):
                 win_backend._run_powershell_json("Get-Disk")
 
@@ -529,7 +540,13 @@ class Phase2RegressionTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     win_backend.execute_win_toolbox(
-                        {"action": "usb_restore_img", "device": str(fake_disk), "image_path": str(gz_big)},
+                        {
+                            "action": "usb_restore_img",
+                            "device": str(fake_disk),
+                            "image_path": str(gz_big),
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        },
                         dry_run=False,
                         emit=lambda *a, **kw: None,
                         emit_progress=lambda *a, **kw: None,
@@ -547,7 +564,13 @@ class Phase2RegressionTests(unittest.TestCase):
                 mock.patch.object(win_backend.ctypes, "windll", fake_windll_w, create=True),
             ):
                 win_backend.execute_win_toolbox(
-                    {"action": "usb_badblocks", "device": str(fake_disk), "destructive": True},
+                    {
+                        "action": "usb_badblocks",
+                        "device": str(fake_disk),
+                        "destructive": True,
+                        "expected_device_identity": disk_utils.build_device_identity(bad_usb),
+                        "allow_empty_serial": not bool(bad_usb.serial),
+                    },
                     dry_run=False,
                     emit=lambda et, **kw: bb_events.append({"type": et, **kw}),
                     emit_progress=lambda *a, **kw: None,
@@ -588,7 +611,7 @@ class Phase2RegressionTests(unittest.TestCase):
                 mock.patch("engine.bootforge_engine.resolve_partition_node", side_effect=_fake_resolve),
                 mock.patch("engine.bootforge_engine.wait_for_partition"),
                 mock.patch("engine.bootforge_engine.ensure_uefi_ntfs_image", return_value=uefi_img),
-                mock.patch("engine.bootforge_engine.copy_tree_with_progress"),
+                mock.patch("engine.bootforge_engine.copy_tree_with_progress", return_value=[]),
                 mock.patch("engine.bootforge_engine.os.sync", create=True),
             ):
                 bootforge_engine.execute_flash_direct(
@@ -600,6 +623,8 @@ class Phase2RegressionTests(unittest.TestCase):
                         "filesystem": "exfat",
                         "write_mode": "iso",
                         "win_tweaks": {"enabled": False},
+                        "expected_device_identity": disk_utils.build_device_identity(fake_usb),
+                        "allow_empty_serial": not bool(fake_usb.serial),
                     },
                     dry_run=False,
                 )
@@ -625,12 +650,25 @@ class Phase2RegressionTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError) as ctx_dd:
                     bootforge_engine.execute_flash_direct(
-                        {"action": "flash_direct", "device": "/dev/sdz", "image_path": str(oversized), "write_mode": "dd"}
+                        {
+                            "action": "flash_direct",
+                            "device": "/dev/sdz",
+                            "image_path": str(oversized),
+                            "write_mode": "dd",
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        }
                     )
                 self.assertIn("dépasse la capacité", str(ctx_dd.exception))
                 with self.assertRaises(RuntimeError) as ctx_res:
                     bootforge_engine.execute_toolbox_operation(
-                        {"action": "usb_restore_img", "device": "/dev/sdz", "image_path": str(oversized)}
+                        {
+                            "action": "usb_restore_img",
+                            "device": "/dev/sdz",
+                            "image_path": str(oversized),
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        }
                     )
                 self.assertIn("dépasse la capacité", str(ctx_res.exception))
             self.assertEqual(dd_cmds, [])
@@ -644,7 +682,14 @@ class Phase2RegressionTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     win_backend.execute_win_flash_direct(
-                        {"action": "flash_direct", "device": "\\\\.\\PhysicalDrive2", "image_path": str(oversized), "write_mode": "dd"},
+                        {
+                            "action": "flash_direct",
+                            "device": "\\\\.\\PhysicalDrive2",
+                            "image_path": str(oversized),
+                            "write_mode": "dd",
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        },
                         dry_run=False,
                         emit=lambda *a, **kw: None,
                         emit_progress=lambda *a, **kw: None,
@@ -654,7 +699,13 @@ class Phase2RegressionTests(unittest.TestCase):
                     )
                 with self.assertRaises(RuntimeError):
                     win_backend.execute_win_toolbox(
-                        {"action": "usb_restore_img", "device": "\\\\.\\PhysicalDrive2", "image_path": str(oversized)},
+                        {
+                            "action": "usb_restore_img",
+                            "device": "\\\\.\\PhysicalDrive2",
+                            "image_path": str(oversized),
+                            "expected_device_identity": disk_utils.build_device_identity(small_usb),
+                            "allow_empty_serial": not bool(small_usb.serial),
+                        },
                         dry_run=False,
                         emit=lambda *a, **kw: None,
                         emit_progress=lambda *a, **kw: None,
@@ -673,8 +724,8 @@ class Phase2RegressionTests(unittest.TestCase):
     def test_qemu_preview_command_uses_pflash_for_split_ovmf_code(self) -> None:
         try:
             from bootforge_ui.backend import build_qemu_preview_command
-        except ImportError:
-            self.skipTest("GTK GI runtime absent (Windows CI)")
+        except Exception as exc:
+            self.skipTest(f"GTK GI runtime indisponible : {exc}")
 
         cmd_4m, is_uefi_4m = build_qemu_preview_command(
             "/dev/sdb",

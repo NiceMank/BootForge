@@ -72,11 +72,11 @@ class ToolboxWinView(QWidget):
         ch_lay.setContentsMargins(14, 14, 14, 14)
         ch_lay.setSpacing(10)
 
-        self._lbl_hash_title = QLabel("Vérifier qu'un fichier téléchargé n'est pas abîmé")
+        self._lbl_hash_title = QLabel(t("toolbox_hash_title_simple"))
         self._lbl_hash_title.setObjectName("GroupTitle")
         ch_lay.addWidget(self._lbl_hash_title)
 
-        self._lbl_hash_desc = QLabel("Optionnel : compare votre fichier ISO avec le code officiel fourni sur le site.")
+        self._lbl_hash_desc = QLabel(t("toolbox_hash_desc_simple"))
         self._lbl_hash_desc.setObjectName("GroupSub")
         ch_lay.addWidget(self._lbl_hash_desc)
 
@@ -128,16 +128,16 @@ class ToolboxWinView(QWidget):
         cb_lay.setContentsMargins(14, 14, 14, 14)
         cb_lay.setSpacing(8)
 
-        self._lbl_bench_title = QLabel("Vitesse de la clé USB")
+        self._lbl_bench_title = QLabel(t("toolbox_bench_title_simple"))
         self._lbl_bench_title.setObjectName("GroupTitle")
         cb_lay.addWidget(self._lbl_bench_title)
 
-        self._lbl_bench_desc = QLabel("Mesure le débit de lecture réel de votre clé sur ce port USB (échantillon 256 Mo).")
+        self._lbl_bench_desc = QLabel(t("ui_082"))
         self._lbl_bench_desc.setObjectName("GroupSub")
         cb_lay.addWidget(self._lbl_bench_desc)
 
         h_bact = QHBoxLayout()
-        self._btn_bench = QPushButton("Mesurer la vitesse")
+        self._btn_bench = QPushButton(t("toolbox_bench_btn_simple"))
         self._btn_bench.clicked.connect(self._run_benchmark)
         h_bact.addWidget(self._btn_bench)
 
@@ -155,20 +155,20 @@ class ToolboxWinView(QWidget):
         cbb_lay.setContentsMargins(14, 14, 14, 14)
         cbb_lay.setSpacing(8)
 
-        self._lbl_bb_title = QLabel("Vérifier l'état de la clé USB")
+        self._lbl_bb_title = QLabel(t("toolbox_bb_title_simple"))
         self._lbl_bb_title.setObjectName("GroupTitle")
         cbb_lay.addWidget(self._lbl_bb_title)
 
-        self._lbl_bb_desc = QLabel("Recherche d'éventuels secteurs défectueux ou fausses capacités matérielles.")
+        self._lbl_bb_desc = QLabel(t("ui_106"))
         self._lbl_bb_desc.setObjectName("GroupSub")
         cbb_lay.addWidget(self._lbl_bb_desc)
 
-        self._chk_destructive_bb = QCheckBox("Test complet en écriture + lecture (efface tout pour tester la capacité réelle)")
+        self._chk_destructive_bb = QCheckBox(t("toolbox_bb_destructive_chk"))
         self._chk_destructive_bb.setChecked(False)
         cbb_lay.addWidget(self._chk_destructive_bb)
 
         h_bbact = QHBoxLayout()
-        self._btn_badblocks = QPushButton("Tester la fiabilité")
+        self._btn_badblocks = QPushButton(t("toolbox_bb_btn_simple"))
         self._btn_badblocks.clicked.connect(self._run_badblocks)
         h_bbact.addWidget(self._btn_badblocks)
 
@@ -185,11 +185,11 @@ class ToolboxWinView(QWidget):
         cw_lay.setContentsMargins(14, 14, 14, 14)
         cw_lay.setSpacing(10)
 
-        self._lbl_wipe_title = QLabel("Réparer une clé USB (tout effacer)")
+        self._lbl_wipe_title = QLabel(t("toolbox_wipe_title_simple"))
         self._lbl_wipe_title.setObjectName("GroupTitle")
         cw_lay.addWidget(self._lbl_wipe_title)
 
-        self._lbl_wipe_desc = QLabel("Si votre clé affiche une capacité réduite ou est illisible, ce nettoyage restaure toute sa taille d'origine.")
+        self._lbl_wipe_desc = QLabel(t("ui_112"))
         self._lbl_wipe_desc.setObjectName("GroupSub")
         cw_lay.addWidget(self._lbl_wipe_desc)
 
@@ -340,7 +340,7 @@ class ToolboxWinView(QWidget):
             from PyQt6.QtWidgets import QApplication
 
             QApplication.clipboard().setText(text)
-            self._on_toast("Empreinte copiée dans le presse-papiers.")
+            self._on_toast(t("ui_054"))
 
     def _browse_hash_file(self) -> None:
         fn, _ = QFileDialog.getOpenFileName(self, "Choisir un fichier à vérifier", "", "Tous les fichiers (*.*)")
@@ -350,12 +350,15 @@ class ToolboxWinView(QWidget):
     def _run_hash_check(self) -> None:
         path = self._txt_hash_file.text().strip()
         if not path or not os.path.isfile(path):
-            self._on_toast("Fichier introuvable.")
+            self._on_toast(t("ui_065"))
             return
 
         expected = self._txt_expected_hash.text().strip()
+        if not self._ctrl.run_hash_check(path, expected):
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
         self._lbl_hash_result.setText("Calcul en cours...")
-        self._ctrl.run_hash_check(path, expected)
 
     def _on_hash_done(self, res: Any, err: str) -> None:
         if err or not res:
@@ -371,40 +374,79 @@ class ToolboxWinView(QWidget):
         matched = res.get("matched")
         if matched is True:
             self._lbl_hash_result.setStyleSheet("color: #10B981; font-weight: 700;")
-            self._lbl_hash_result.setText("Fichier intact et conforme.")
-            self._on_toast("Fichier vérifié : conforme au code officiel !")
+            self._lbl_hash_result.setText(t("ui_064"))
+            self._on_toast(t("ui_067"))
         elif matched is False:
             self._lbl_hash_result.setStyleSheet("color: #EF4444; font-weight: 700;")
-            self._lbl_hash_result.setText("Attention : empreinte différente !")
-            self._on_toast("Attention : le fichier ne correspond pas au code fourni !")
+            self._lbl_hash_result.setText(t("ui_019"))
+            self._on_toast(t("ui_020"))
         else:
             self._lbl_hash_result.setStyleSheet("")
-            self._lbl_hash_result.setText("Calcul terminé.")
+            self._lbl_hash_result.setText(t("ui_029"))
 
     def _run_benchmark(self) -> None:
         dev = self._get_device()
         if not dev:
             return
-        self._lbl_bench_result.setText("Mesure en cours...")
-        self._on_start_job({"action": "usb_benchmark", "device": dev["path"]}, False)
+        started = self._on_start_job({"action": "usb_benchmark", "device": dev["path"]}, False)
+        if started is not False:
+            self._lbl_bench_result.setText("Mesure en cours...")
+
+    def _confirm_and_start_toolbox(
+        self,
+        dev: Dict[str, Any],
+        job: Dict[str, Any],
+        title: str,
+        detail: str,
+    ) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
+        expected_id = build_device_identity(dev)
+        job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = False
+
+        def _launch() -> None:
+            cur_dev = self._get_device()
+            allow_empty_sn = not bool(expected_id.get("serial"))
+            job["allow_empty_serial"] = allow_empty_sn
+            try:
+                if not cur_dev:
+                    raise RuntimeError("Périphérique cible introuvable.")
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+            except Exception as exc:
+                self._on_log("error", str(exc))
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        dlg = ConfirmDestroyDialog(
+            device=dev,
+            operation_title=title,
+            detail_msg=detail,
+            on_confirmed=_launch,
+            simple_mode=self._simple_mode,
+            parent=self,
+        )
+        dlg.exec()
 
     def _run_badblocks(self) -> None:
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
         destructive = self._chk_destructive_bb.isChecked() if not self._simple_mode else False
-        job = {"action": "usb_badblocks", "device": dev["path"], "destructive": destructive}
+        expected_id = build_device_identity(dev)
+        job = {
+            "action": "usb_badblocks",
+            "device": dev["path"],
+            "destructive": destructive,
+            "expected_device_identity": expected_id,
+            "allow_empty_serial": False,
+        }
 
         if destructive:
-            dlg = ConfirmDestroyDialog(
-                device=dev,
-                operation_title="Test de surface destructif",
-                detail_msg="Le mode écriture + lecture efface toutes les données pour tester la mémoire flash réelle.",
-                on_confirmed=lambda: self._on_start_job(job, False),
-                simple_mode=self._simple_mode,
-                parent=self,
-            )
-            dlg.exec()
+            self._confirm_and_start_toolbox(dev, job, t("ui_118"), t("ui_080"))
         else:
             self._on_start_job(job, False)
 
@@ -412,6 +454,9 @@ class ToolboxWinView(QWidget):
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
+        expected_id = build_device_identity(dev)
         fn, _ = QFileDialog.getSaveFileName(
             self,
             "Enregistrer la sauvegarde de la clé USB",
@@ -425,6 +470,8 @@ class ToolboxWinView(QWidget):
                     "device": dev["path"],
                     "output_path": fn,
                     "compress_gz": fn.lower().endswith(".gz"),
+                    "expected_device_identity": expected_id,
+                    "allow_empty_serial": False,
                 },
                 False,
             )
@@ -446,15 +493,12 @@ class ToolboxWinView(QWidget):
             "device": dev["path"],
             "image_path": fn,
         }
-        dlg = ConfirmDestroyDialog(
-            device=dev,
-            operation_title=t("toolbox_clone_restore_opt"),
-            detail_msg=f"{t('toolbox_clone_desc')} ({os.path.basename(fn)})",
-            on_confirmed=lambda: self._on_start_job(job, False),
-            simple_mode=self._simple_mode,
-            parent=self,
+        self._confirm_and_start_toolbox(
+            dev,
+            job,
+            t("toolbox_clone_restore_opt"),
+            f"{t('toolbox_clone_desc')} ({os.path.basename(fn)})",
         )
-        dlg.exec()
 
     def _run_qemu(self) -> None:
         dev = self._get_device()
@@ -466,13 +510,13 @@ class ToolboxWinView(QWidget):
             else None
         )
         if not qemu_bin:
-            self._on_toast("QEMU n'est pas installé (installez-le via winget install SoftwareFreedomConservancy.QEMU).")
+            self._on_toast(t("ui_105"))
             return
         disk_path = dev["path"]
         cmd = [qemu_bin, "-m", "2048", "-drive", f"file={disk_path},format=raw,if=ide,snapshot=on"]
         try:
             subprocess.Popen(cmd)
-            self._on_toast("Aperçu virtuel QEMU lancé en lecture seule.")
+            self._on_toast(t("ui_016"))
         except Exception as exc:
             self._on_toast(f"Erreur lancement QEMU : {exc}")
 
@@ -502,15 +546,7 @@ class ToolboxWinView(QWidget):
             "filesystem": fs,
             "volume_label": label,
         }
-        dlg = ConfirmDestroyDialog(
-            device=dev,
-            operation_title=op_title,
-            detail_msg=detail,
-            on_confirmed=lambda: self._on_start_job(job, False),
-            simple_mode=self._simple_mode,
-            parent=self,
-        )
-        dlg.exec()
+        self._confirm_and_start_toolbox(dev, job, op_title, detail)
 
     def sync_sensitivity(self) -> None:
         dev = self._get_device()

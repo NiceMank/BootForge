@@ -151,21 +151,71 @@ def catalog_item_filename(item: Dict[str, str]) -> str:
     import re
     import urllib.parse
 
+    raw_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(item.get("id") or "image")).strip("_") or "image"
+    fallback = f"{raw_id}.iso"
     parsed = urllib.parse.urlparse(str(item.get("url") or ""))
-    raw_name = os.path.basename(parsed.path) or f"{item.get('id', 'image')}.iso"
-    return re.sub(r"[^A-Za-z0-9._-]", "_", raw_name).lstrip(".") or f"{item.get('id', 'image')}.iso"
+    raw_name = os.path.basename(parsed.path) or fallback
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).lstrip(".")
+    return cleaned or fallback
+
+
+def inspect_local_catalog_file(item: Dict[str, str], dest_dir: str) -> tuple[str, str]:
+    """Inspect whether a catalog ISO exists locally and verify its integrity when reference hash exists.
+
+    Returns (path_or_empty, status) where status is one of:
+    - "" (absent or empty)
+    - "verified" (matches expected sha256)
+    - "present_unverified" (present > 1 KiB, no reference sha256 available)
+    - "corrupted" (fails expected sha256 or exact size_bytes check)
+    """
+    import hashlib
+
+    if not dest_dir:
+        return "", ""
+    candidate = Path(dest_dir) / catalog_item_filename(item)
+    try:
+        if not candidate.is_file():
+            return "", ""
+        st_size = candidate.stat().st_size
+        if st_size <= 1024:
+            return "", "corrupted"
+    except OSError:
+        return "", ""
+
+    expected_size_raw = item.get("size_bytes")
+    if expected_size_raw:
+        try:
+            exp_size = int(expected_size_raw)
+        except (TypeError, ValueError):
+            return "", "corrupted"
+        if exp_size <= 0 or st_size != exp_size:
+            return "", "corrupted"
+
+    expected_sha = str(item.get("sha256") or "").strip().lower()
+    if expected_sha:
+        hasher = hashlib.sha256()
+        try:
+            with open(candidate, "rb") as f:
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+        except OSError:
+            return "", "corrupted"
+        if hasher.hexdigest().lower() == expected_sha:
+            return str(candidate), "verified"
+        return "", "corrupted"
+
+    return str(candidate), "present_unverified"
 
 
 def find_downloaded_catalog_path(item: Dict[str, str], dest_dir: str) -> str:
-    """Return path if the catalog ISO already exists locally (non-empty) in dest_dir."""
-    if not dest_dir:
-        return ""
-    candidate = Path(dest_dir) / catalog_item_filename(item)
-    try:
-        if candidate.is_file() and candidate.stat().st_size > 1024:
-            return str(candidate)
-    except OSError:
-        pass
+    """Return local path only if the file exists and is not known-corrupted."""
+    path, status = inspect_local_catalog_file(item, dest_dir)
+    if status in ("verified", "present_unverified"):
+        return path
     return ""
 
 

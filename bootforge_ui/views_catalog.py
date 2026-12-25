@@ -15,7 +15,7 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Adw, Gio, Gtk, Pango
 
 from bootforge_ui.backend import ActiveProcessController, default_downloads_dir
-from engine.catalog import find_downloaded_catalog_path, get_localized_catalog
+from engine.catalog import get_localized_catalog, inspect_local_catalog_file
 from engine.i18n import get_current_language, t
 from bootforge_ui.theme import esc, make_icon_button, set_button_text
 
@@ -59,6 +59,7 @@ class CatalogView(Gtk.ScrolledWindow):
         self._active_category_idx = 0
         self._search_query = ""
         self._downloaded_paths: Dict[str, str] = {}
+        self._downloaded_status: Dict[str, str] = {}
         self._dl_buttons: List[Gtk.Button] = []
         self._cat_buttons: List[Gtk.ToggleButton] = []
 
@@ -112,10 +113,12 @@ class CatalogView(Gtk.ScrolledWindow):
         self.set_simple_mode(True)
 
     def _scan_existing_downloads(self) -> None:
+        self._downloaded_status.clear()
         for item in get_localized_catalog(get_current_language()):
-            found = find_downloaded_catalog_path(item, self._dest_dir)
+            found, status = inspect_local_catalog_file(item, self._dest_dir)
             if found:
                 self._downloaded_paths[item["id"]] = found
+                self._downloaded_status[item["id"]] = status
 
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
         self._search_query = entry.get_text().strip().lower()
@@ -274,9 +277,12 @@ class CatalogView(Gtk.ScrolledWindow):
 
             saved_path = self._downloaded_paths.get(item["id"])
             if saved_path and os.path.isfile(saved_path):
-                dl_pill = Gtk.Label(label=t("catalog_downloaded_badge"))
+                is_ver = self._downloaded_status.get(item["id"]) == "verified"
+                dl_pill = Gtk.Label(
+                    label=t("catalog_downloaded_badge") if is_ver else t("catalog_present_unverified_badge")
+                )
                 dl_pill.add_css_class("bf-status-pill")
-                dl_pill.add_css_class("bf-pill-ok")
+                dl_pill.add_css_class("bf-pill-ok" if is_ver else "bf-pill-warn")
                 dl_pill.set_valign(Gtk.Align.CENTER)
                 row.add_suffix(dl_pill)
 
@@ -315,18 +321,28 @@ class CatalogView(Gtk.ScrolledWindow):
             self._on_toast(t("app_job_busy"))
             return
 
-        self._on_log("info", f"Téléchargement officiel : {item['url']}")
-        self._on_busy_change(True)
-        self.sync_sensitivity()
+        done_fired = False
 
         def _done(ok: bool, path_or_err: str) -> None:
+            nonlocal done_fired
+            done_fired = True
             self._on_busy_change(False)
             self.sync_sensitivity()
             if ok:
                 self._downloaded_paths[item["id"]] = path_or_err
+                if hasattr(self, "_downloaded_status"):
+                    self._downloaded_status[item["id"]] = "verified" if item.get("sha256") else "present_unverified"
                 self._rebuild_rows()
-                self._on_toast(f"{item['name']} : {Path(path_or_err).name}")
+                self._on_toast(t("catalog_dl_done_toast", name=Path(path_or_err).name))
             else:
-                self._on_toast(path_or_err)
+                self._on_toast(t("catalog_dl_err_toast", err=path_or_err))
 
-        self._proc.run_catalog_download(item, self._dest_dir, self._on_telemetry, _done)
+        started = self._proc.run_catalog_download(item, self._dest_dir, self._on_telemetry, _done)
+        if not started:
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
+        self._on_log("info", f"Téléchargement officiel : {item['url']}")
+        if not done_fired:
+            self._on_busy_change(True)
+            self.sync_sensitivity()

@@ -86,7 +86,7 @@ class PartitionMapWidget(Gtk.Box):
         self._legend_box.set_row_spacing(4)
         self.append(self._legend_box)
 
-        self.set_layout([], title="Schéma de partitionnement cible", badge="GPT")
+        self.set_layout([], title=t("ui_111"), badge="GPT")
 
     def set_layout(self, segments: List[Dict[str, Any]], title: str = "", badge: str = "") -> None:
         self._segments = list(segments or [])
@@ -239,7 +239,7 @@ class WinTweaksDialog(Adw.Dialog):
 
     def __init__(self, initial_options: Dict[str, Any], on_apply: Callable[[Dict[str, Any]], None]) -> None:
         super().__init__()
-        self.set_title("Paramètres Windows 11 (autounattend.xml)")
+        self.set_title(t("ui_096"))
         self.set_content_width(680)
         self.set_content_height(660)
 
@@ -253,7 +253,7 @@ class WinTweaksDialog(Adw.Dialog):
         self._switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(self._switcher)
 
-        self._apply_btn = Gtk.Button(label="Valider")
+        self._apply_btn = Gtk.Button(label=t("dialog_save_btn"))
         self._apply_btn.add_css_class("suggested-action")
         self._apply_btn.connect("clicked", self._handle_save)
         header.pack_end(self._apply_btn)
@@ -273,50 +273,50 @@ class WinTweaksDialog(Adw.Dialog):
         )
         self._sw_enabled = Adw.SwitchRow(
             use_markup=False,
-            title="Activer le fichier autounattend.xml",
-            subtitle="Désactivez pour copier l’image Windows d’origine sans modification",
+            title=t("ui_007"),
+            subtitle=t("ui_052"),
         )
         self._sw_enabled.set_active(bool(self._opts.get("enabled", True)))
 
         self._sw_hw = Adw.SwitchRow(
             use_markup=False,
-            title="Ignorer TPM 2.0, Secure Boot, RAM et CPU",
-            subtitle="Permet d’installer Windows 11 sur des PC non compatibles",
+            title=t("ui_073"),
+            subtitle=t("ui_101"),
         )
         self._sw_hw.set_active(bool(self._opts.get("bypass_tpm_secureboot_ram", True)))
 
         self._sw_nro = Adw.SwitchRow(
             use_markup=False,
-            title="Autoriser l’installation sans compte Microsoft",
-            subtitle="Active l’installation hors ligne avec un compte local",
+            title=t("ui_026"),
+            subtitle=t("ui_006"),
         )
         self._sw_nro.set_active(bool(self._opts.get("bypass_microsoft_account", True)))
 
         self._sw_bitlocker = Adw.SwitchRow(
             use_markup=False,
-            title="Désactiver le chiffrement BitLocker automatique",
-            subtitle="Évite le chiffrement du disque dès le premier démarrage",
+            title=t("ui_049"),
+            subtitle=t("ui_125"),
         )
         self._sw_bitlocker.set_active(bool(self._opts.get("disable_bitlocker", True)))
 
         self._sw_telemetry = Adw.SwitchRow(
             use_markup=False,
-            title="Désactiver les questions de confidentialité",
-            subtitle="Passe les écrans de suivi et le CLUF au démarrage",
+            title=t("ui_051"),
+            subtitle=t("ui_098"),
         )
         self._sw_telemetry.set_active(bool(self._opts.get("disable_telemetry", True)))
 
         self._sw_bloat = Adw.SwitchRow(
             use_markup=False,
-            title="Désactiver les applications suggérées et Copilot",
-            subtitle="Empêche l’installation automatique d’applications promotionnelles",
+            title=t("ui_050"),
+            subtitle=t("ui_055"),
         )
         self._sw_bloat.set_active(bool(self._opts.get("disable_consumer_bloat", False)))
 
         self._sw_key = Adw.SwitchRow(
             use_markup=False,
-            title="Passer la saisie de clé de produit",
-            subtitle="La licence pourra être activée après l’installation",
+            title=t("ui_099"),
+            subtitle=t("ui_078"),
         )
         self._sw_key.set_active(bool(self._opts.get("skip_product_key", True)))
 
@@ -338,12 +338,12 @@ class WinTweaksDialog(Adw.Dialog):
         )
         self._sw_local = Adw.SwitchRow(
             use_markup=False,
-            title="Créer un compte administrateur local",
-            subtitle="Aucune connexion Internet requise à la fin de l’installation",
+            title=t("ui_042"),
+            subtitle=t("ui_025"),
         )
         self._sw_local.set_active(bool(self._opts.get("create_local_account", False)))
 
-        self._entry_user = Adw.EntryRow(title="Nom d’utilisateur")
+        self._entry_user = Adw.EntryRow(title=t("ui_089"))
         self._entry_user.set_text(str(self._opts.get("local_username") or "Utilisateur"))
 
         self._entry_pass = Adw.PasswordEntryRow(title="Mot de passe (optionnel)")
@@ -391,13 +391,13 @@ class WinTweaksDialog(Adw.Dialog):
         xml_box.set_margin_end(14)
 
         xml_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        xml_hint = Gtk.Label(label="Contenu qui sera écrit dans autounattend.xml :", xalign=0)
+        xml_hint = Gtk.Label(label=t("ui_039"), xalign=0)
         xml_hint.add_css_class("caption")
         xml_hint.add_css_class("dim-label")
         xml_hint.set_hexpand(True)
         xml_bar.append(xml_hint)
 
-        copy_btn = make_icon_button("Copier", "edit-copy-symbolic")
+        copy_btn = make_icon_button(t("toolbox_btn_copy"), "edit-copy-symbolic")
         copy_btn.connect("clicked", self._copy_xml)
         xml_bar.append(copy_btn)
         xml_box.append(xml_bar)
@@ -615,14 +615,28 @@ def present_confirm_destroy_dialog(
     content.append(banner_box)
 
     grp = Adw.PreferencesGroup()
+    serial_txt = str(device.get("serial") or "").strip()
+    has_serial = bool(serial_txt)
+    serial_part = f" · S/N {serial_txt}" if serial_txt else " · (S/N absent)"
     dev_sub = (
-        f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))})"
+        f"{device.get('model', 'USB')} ({format_bytes(device.get('size_bytes', 0))}){serial_part}"
         if simple_mode
-        else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+        else f"{device.get('model', 'Disk')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}{serial_part}"
     )
     grp.add(Adw.ActionRow(use_markup=False, title=t("dialog_confirm_action_lbl", action="").replace(" : <b></b>", "").replace("<b>", "").replace("</b>", ""), subtitle=operation_label))
     grp.add(Adw.ActionRow(use_markup=False, title=t("app_device_label").rstrip(" :"), subtitle=dev_sub))
     content.append(grp)
+
+    empty_sn_chk: Optional[Gtk.CheckButton] = None
+    if not has_serial:
+        sn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sn_warn = Gtk.Label(label=t("dialog_empty_serial_warn"), xalign=0, wrap=True)
+        sn_warn.add_css_class("warning")
+        sn_box.append(sn_warn)
+        empty_sn_chk = Gtk.CheckButton(label=t("dialog_empty_serial_ack"))
+        empty_sn_chk.set_active(False)
+        sn_box.append(empty_sn_chk)
+        content.append(sn_box)
 
     confirm_word = t("dialog_confirm_word")
     prompt_txt = t("dialog_confirm_prompt_msg", word=confirm_word).replace("<b>", "").replace("</b>", "")
@@ -641,10 +655,20 @@ def present_confirm_destroy_dialog(
     confirm_btn.add_css_class("destructive-action")
     confirm_btn.set_sensitive(False)
 
-    entry.connect("changed", lambda e: confirm_btn.set_sensitive(e.get_text().strip().upper() in ("EFFACER", "ERASE")))
+    def _can_confirm() -> bool:
+        word_ok = entry.get_text().strip().upper() in ("EFFACER", "ERASE")
+        sn_ok = has_serial or (empty_sn_chk is not None and empty_sn_chk.get_active())
+        return word_ok and sn_ok
+
+    def _sync_confirm(*_args: Any) -> None:
+        confirm_btn.set_sensitive(_can_confirm())
+
+    entry.connect("changed", _sync_confirm)
+    if empty_sn_chk is not None:
+        empty_sn_chk.connect("toggled", _sync_confirm)
 
     def _accept(*_args: Any) -> None:
-        if entry.get_text().strip().upper() in ("EFFACER", "ERASE"):
+        if _can_confirm():
             dialog.close()
             on_confirmed()
 
@@ -660,6 +684,79 @@ def present_confirm_destroy_dialog(
     dialog.present(parent)
 
 
+def present_confirm_remove_isos_dialog(
+    parent: Gtk.Widget,
+    device: Dict[str, Any],
+    removed_paths: List[str],
+    on_confirmed: Callable[[], None],
+) -> None:
+    """Explicit confirmation dialog listing every ISO file that will be deleted from the target drive."""
+    serial_txt = str(device.get("serial") or "").strip()
+    has_serial = bool(serial_txt)
+    dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')})"
+    files_txt = "\n".join(f"• {p}" for p in removed_paths)
+    dlg = Adw.AlertDialog(
+        heading=t("ventoy_confirm_remove_title"),
+        body=t("ventoy_confirm_remove_body", dev=dev_label, files=files_txt),
+    )
+    dlg.add_response("cancel", t("dialog_confirm_btn_cancel"))
+    dlg.add_response("remove", t("ventoy_confirm_remove_btn"))
+    dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+    dlg.set_default_response("cancel")
+    dlg.set_close_response("cancel")
+
+    empty_sn_chk: Optional[Gtk.CheckButton] = None
+    if not has_serial:
+        sn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sn_warn = Gtk.Label(label=t("dialog_empty_serial_warn"), xalign=0, wrap=True)
+        sn_warn.add_css_class("warning")
+        sn_box.append(sn_warn)
+        empty_sn_chk = Gtk.CheckButton(label=t("dialog_empty_serial_ack"))
+        empty_sn_chk.set_active(False)
+        sn_box.append(empty_sn_chk)
+        dlg.set_extra_child(sn_box)
+        dlg.set_response_enabled("remove", False)
+        empty_sn_chk.connect("toggled", lambda chk: dlg.set_response_enabled("remove", chk.get_active()))
+
+    def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
+        if resp == "remove" and (has_serial or (empty_sn_chk is not None and empty_sn_chk.get_active())):
+            on_confirmed()
+
+    dlg.connect("response", _on_resp)
+    dlg.present(parent)
+
+
+def present_confirm_empty_serial_dialog(
+    parent: Gtk.Widget,
+    device: Dict[str, Any],
+    on_confirmed: Callable[[], None],
+) -> None:
+    """Explicit confirmation dialog when a USB drive has no hardware serial number."""
+    dev_label = f"{device.get('model', 'USB')} ({device.get('path', '')}) · {format_bytes(device.get('size_bytes', 0))}"
+    dlg = Adw.AlertDialog(
+        heading=t("dialog_empty_serial_title"),
+        body=f"{dev_label}\n\n{t('dialog_empty_serial_warn')}",
+    )
+    dlg.add_response("cancel", t("dialog_confirm_btn_cancel"))
+    dlg.add_response("confirm", t("dialog_empty_serial_btn"))
+    dlg.set_response_appearance("confirm", Adw.ResponseAppearance.DESTRUCTIVE)
+    dlg.set_default_response("cancel")
+    dlg.set_close_response("cancel")
+
+    empty_sn_chk = Gtk.CheckButton(label=t("dialog_empty_serial_ack"))
+    empty_sn_chk.set_active(False)
+    dlg.set_extra_child(empty_sn_chk)
+    dlg.set_response_enabled("confirm", False)
+    empty_sn_chk.connect("toggled", lambda chk: dlg.set_response_enabled("confirm", chk.get_active()))
+
+    def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
+        if resp == "confirm" and empty_sn_chk.get_active():
+            on_confirmed()
+
+    dlg.connect("response", _on_resp)
+    dlg.present(parent)
+
+
 class UpdatesDialog(Adw.Dialog):
     """GitHub Releases cryptographic auto-updater dialog (GTK4/Libadwaita)."""
 
@@ -668,8 +765,14 @@ class UpdatesDialog(Adw.Dialog):
         is_busy_fn: Callable[[], bool],
         on_toast: Callable[[str], None],
         initial_result: Optional[UpdateCheckResult] = None,
+        controller: Optional[Any] = None,
+        on_result_changed: Optional[Callable[[Optional[UpdateCheckResult]], None]] = None,
+        on_busy_change: Optional[Callable[[bool], None]] = None,
     ) -> None:
         super().__init__()
+        self._controller = controller
+        self._on_result_changed = on_result_changed
+        self._on_busy_change = on_busy_change
         self.set_title(t("update_title"))
         self.set_content_width(580)
         self.set_content_height(500)
@@ -755,10 +858,24 @@ class UpdatesDialog(Adw.Dialog):
         self._row_ver.set_subtitle(t("update_status_checking"))
 
         def _worker() -> None:
-            res = check_for_update()
+            try:
+                res = check_for_update()
+            except Exception as exc:
+                res = UpdateCheckResult(
+                    status="error",
+                    current_version="",
+                    latest_version="",
+                    error_message=str(exc),
+                )
             GLib.idle_add(self._on_check_done, res)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.set_sensitive(True)
+            self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_check_done(self, res: UpdateCheckResult) -> None:
         self._busy_net = False
@@ -788,9 +905,14 @@ class UpdatesDialog(Adw.Dialog):
             self._btn_install.set_sensitive(False)
             self._btn_skip.set_visible(False)
 
+        if self._on_result_changed is not None:
+            self._on_result_changed(res)
+
     def _on_skip_clicked(self, *_args: Any) -> None:
         if self._result and self._result.latest_version:
             save_prefs({"skipped_version": self._result.latest_version})
+            if self._on_result_changed is not None:
+                self._on_result_changed(None)
             self.close()
 
     def _open_release_page(self, *_args: Any) -> None:
@@ -815,6 +937,51 @@ class UpdatesDialog(Adw.Dialog):
             frac = min(max(received / total, 0.0), 1.0) if total > 0 else 0.0
             GLib.idle_add(self._progress.set_fraction, frac)
 
+        if self._controller is not None:
+            done_fired = False
+
+            def _wrapped_done(ok: bool, outcome: Dict[str, Any], err: str) -> None:
+                nonlocal done_fired
+                done_fired = True
+                self._on_install_done(ok, outcome, err)
+
+            try:
+                started = self._controller.run_update_install(
+                    res,
+                    progress_cb=_prog,
+                    on_done=_wrapped_done,
+                )
+            except Exception as exc:
+                self._busy_net = False
+                self._btn_check.set_sensitive(True)
+                can_retry = bool(
+                    self._result
+                    and getattr(self._result, "status", None) == "available"
+                    and getattr(self._result, "verified", False)
+                    and not self._is_busy()
+                )
+                self._btn_install.set_sensitive(can_retry)
+                self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
+                self._on_toast(str(exc))
+                if getattr(self, "_on_busy_change", None) is not None:
+                    self._on_busy_change(False)
+                return
+            if not started:
+                self._busy_net = False
+                self._btn_check.set_sensitive(True)
+                can_retry = bool(
+                    self._result
+                    and getattr(self._result, "status", None) == "available"
+                    and getattr(self._result, "verified", False)
+                    and not self._is_busy()
+                )
+                self._btn_install.set_sensitive(can_retry)
+                self._row_ver.set_subtitle(t("update_status_busy"))
+                return
+            if not done_fired and getattr(self, "_on_busy_change", None) is not None:
+                self._on_busy_change(True)
+            return
+
         def _worker() -> None:
             try:
                 asset_path = download_verified_update(res, progress_cb=_prog, is_busy_fn=self._is_busy)
@@ -823,12 +990,36 @@ class UpdatesDialog(Adw.Dialog):
             except Exception as exc:
                 GLib.idle_add(self._on_install_done, False, {}, str(exc))
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+            if getattr(self, "_on_busy_change", None) is not None:
+                self._on_busy_change(True)
+        except Exception as exc:
+            self._busy_net = False
+            self._btn_check.set_sensitive(True)
+            can_retry = bool(
+                self._result
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
+                and not self._is_busy()
+            )
+            self._btn_install.set_sensitive(can_retry)
+            self._row_ver.set_subtitle(t("update_status_blocked", reason=str(exc)))
+            self._on_toast(str(exc))
 
     def _on_install_done(self, ok: bool, outcome: Dict[str, Any], err: str) -> None:
         self._busy_net = False
         self._btn_check.set_sensitive(True)
+        if getattr(self, "_on_busy_change", None) is not None:
+            self._on_busy_change(False)
         if not ok:
+            can_retry = bool(
+                self._result
+                and getattr(self._result, "status", None) == "available"
+                and getattr(self._result, "verified", False)
+                and not self._is_busy()
+            )
+            self._btn_install.set_sensitive(can_retry)
             self._row_ver.set_subtitle(t("update_status_blocked", reason=err))
             self._on_toast(err)
             return

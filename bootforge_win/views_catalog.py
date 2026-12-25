@@ -27,8 +27,8 @@ from engine.catalog import (
     OFFICIAL_CATALOG,
     catalog_item_filename,
     default_downloads_dir,
-    find_downloaded_catalog_path,
     get_localized_catalog,
+    inspect_local_catalog_file,
 )
 from engine.i18n import get_current_language, t
 
@@ -67,6 +67,7 @@ class CatalogWinView(QWidget):
         self._active_category_idx = 0
         self._search_query = ""
         self._downloaded_paths: Dict[str, str] = {}
+        self._downloaded_status: Dict[str, str] = {}
         self._dl_buttons: List[QPushButton] = []
 
         self._build_ui()
@@ -117,10 +118,12 @@ class CatalogWinView(QWidget):
         main_layout.addWidget(scroll, 1)
 
     def _scan_existing_downloads(self) -> None:
+        self._downloaded_status.clear()
         for item in OFFICIAL_CATALOG:
-            found = find_downloaded_catalog_path(item, self._dest_dir)
+            found, status = inspect_local_catalog_file(item, self._dest_dir)
             if found:
                 self._downloaded_paths[item["id"]] = found
+                self._downloaded_status[item["id"]] = status
 
     def _on_search_changed(self, text: str) -> None:
         self._search_query = text.strip().lower()
@@ -267,8 +270,12 @@ class CatalogWinView(QWidget):
 
             saved_path = self._downloaded_paths.get(item["id"])
             if saved_path and os.path.isfile(saved_path):
-                dl_tag = QLabel(t("catalog_downloaded_badge"))
-                dl_tag.setStyleSheet("color: #10B981; font-weight: 700; font-size: 11.5px;")
+                is_ver = self._downloaded_status.get(item["id"]) == "verified"
+                dl_tag = QLabel(
+                    t("catalog_downloaded_badge") if is_ver else t("catalog_present_unverified_badge")
+                )
+                color_hex = "#10B981" if is_ver else "#F59E0B"
+                dl_tag.setStyleSheet(f"color: {color_hex}; font-weight: 700; font-size: 11.5px;")
                 h_bot.addWidget(dl_tag)
 
                 btn_use = QPushButton(t("catalog_btn_use_simple") if self._simple_mode else t("catalog_btn_use_adv"))
@@ -303,19 +310,23 @@ class CatalogWinView(QWidget):
             self._on_toast(t("app_job_busy"))
             return
 
+        if not self._ctrl.run_catalog_download(item, self._dest_dir):
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
         self._on_log("info", f"Téléchargement officiel : {item.get('name')} ({item.get('url')})")
         self.sync_sensitivity()
-        self._ctrl.run_catalog_download(item, self._dest_dir)
 
     def _on_download_done(self, ok: bool, path_or_err: str) -> None:
         self.sync_sensitivity()
         if ok:
             name = Path(path_or_err).name
-            self._on_toast(name)
+            self._on_toast(t("catalog_dl_done_toast", name=name))
             for it in OFFICIAL_CATALOG:
                 item_id = str(it.get("id") or "")
-                if item_id and (catalog_item_filename(it) == name or item_id in name):
+                if item_id and catalog_item_filename(it) == name:
                     self._downloaded_paths[item_id] = path_or_err
+                    self._downloaded_status[item_id] = "verified" if it.get("sha256") else "present_unverified"
             self._rebuild_rows()
         else:
-            self._on_toast(path_or_err)
+            self._on_toast(t("catalog_dl_err_toast", err=path_or_err))

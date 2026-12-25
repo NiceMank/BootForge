@@ -63,8 +63,8 @@ class ToolboxView(Gtk.ScrolledWindow):
         left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
 
         self._grp_hash = Adw.PreferencesGroup()
-        self._hash_file_entry = Adw.EntryRow(use_markup=False, title="Fichier à vérifier")
-        pick_btn = Gtk.Button(label="Choisir...")
+        self._hash_file_entry = Adw.EntryRow(use_markup=False, title=t("ui_069"))
+        pick_btn = Gtk.Button(label=t("ui_035"))
         pick_btn.set_valign(Gtk.Align.CENTER)
         pick_btn.connect("clicked", self._pick_hash_file)
         self._hash_file_entry.add_suffix(pick_btn)
@@ -74,14 +74,14 @@ class ToolboxView(Gtk.ScrolledWindow):
         self._grp_hash.add(self._expected_entry)
 
         self._hash_action_row = Adw.ActionRow(use_markup=False)
-        self._btn_calc_hash = make_icon_button("Vérifier", "security-high-symbolic", ("suggested-action",))
+        self._btn_calc_hash = make_icon_button(t("ui_123"), "security-high-symbolic", ("suggested-action",))
         self._btn_calc_hash.set_valign(Gtk.Align.CENTER)
         self._btn_calc_hash.connect("clicked", self._run_hash)
         self._hash_action_row.add_suffix(self._btn_calc_hash)
         self._grp_hash.add(self._hash_action_row)
 
-        self._row_hash_match = Adw.ActionRow(use_markup=False, title="Résultat", subtitle="Aucun calcul lancé")
-        self._badge_hash = Gtk.Label(label="En attente")
+        self._row_hash_match = Adw.ActionRow(use_markup=False, title=t("ui_110"), subtitle=t("ui_021"))
+        self._badge_hash = Gtk.Label(label=t("ui_056"))
         self._badge_hash.add_css_class("bf-status-pill")
         self._badge_hash.add_css_class("bf-pill-neutral")
         self._badge_hash.set_valign(Gtk.Align.CENTER)
@@ -100,13 +100,13 @@ class ToolboxView(Gtk.ScrolledWindow):
         self._grp_health = Adw.PreferencesGroup()
         self._sw_destructive_bb = Adw.SwitchRow(
             use_markup=False,
-            title="Test complet en écriture + lecture (-w, efface la clé)",
-            subtitle="Permet de détecter les fausses capacités sur clés USB suspectes",
+            title=t("ui_117"),
+            subtitle=t("ui_100"),
         )
         self._grp_health.add(self._sw_destructive_bb)
 
         self._row_bb = Adw.ActionRow(use_markup=False)
-        self._btn_badblocks = Gtk.Button(label="Vérifier la clé")
+        self._btn_badblocks = Gtk.Button(label=t("ui_124"))
         self._btn_badblocks.set_valign(Gtk.Align.CENTER)
         self._btn_badblocks.connect("clicked", self._run_badblocks)
         self._row_bb.add_suffix(self._btn_badblocks)
@@ -157,8 +157,8 @@ class ToolboxView(Gtk.ScrolledWindow):
 
         self._row_qemu = Adw.ActionRow(
             use_markup=False,
-            title="Tester le démarrage sans redémarrer (QEMU)",
-            subtitle="Ouvre un aperçu virtuel en lecture seule (-snapshot) avec OVMF",
+            title=t("ui_120"),
+            subtitle=t("ui_094"),
         )
         self._btn_qemu = make_icon_button("Lancer QEMU", "media-playback-start-symbolic")
         self._btn_qemu.set_valign(Gtk.Align.CENTER)
@@ -182,12 +182,12 @@ class ToolboxView(Gtk.ScrolledWindow):
         self._combo_wipe_fs.set_selected(0)
         self._grp_wipe.add(self._combo_wipe_fs)
 
-        self._entry_wipe_label = Adw.EntryRow(use_markup=False, title="Nom du volume")
+        self._entry_wipe_label = Adw.EntryRow(use_markup=False, title=t("ui_087"))
         self._entry_wipe_label.set_text("USB_CLEAN")
         self._grp_wipe.add(self._entry_wipe_label)
 
         self._row_wipe_act = Adw.ActionRow(use_markup=False)
-        self._btn_wipe = Gtk.Button(label="Remettre à neuf")
+        self._btn_wipe = Gtk.Button(label=t("ui_109"))
         self._btn_wipe.add_css_class("destructive-action")
         self._btn_wipe.set_valign(Gtk.Align.CENTER)
         self._btn_wipe.connect("clicked", self._run_wipe)
@@ -333,7 +333,7 @@ class ToolboxView(Gtk.ScrolledWindow):
         self._btn_wipe.set_sensitive(dev_ok and not busy)
 
     def _pick_hash_file(self, *_args: Any) -> None:
-        dlg = Gtk.FileDialog(title="Choisir un fichier à vérifier")
+        dlg = Gtk.FileDialog(title=t("ui_034"))
         win = self.get_root()
         assert isinstance(win, Gtk.Window)
 
@@ -350,17 +350,17 @@ class ToolboxView(Gtk.ScrolledWindow):
     def _run_hash(self, *_args: Any) -> None:
         fpath = self._hash_file_entry.get_text().strip()
         if not fpath or not os.path.isfile(fpath):
-            self._on_toast("Fichier introuvable.")
+            self._on_toast(t("ui_065"))
             return
         if self._proc.is_busy():
             return
 
         expected = self._expected_entry.get_text().strip()
-        self._on_log("info", f"Calcul des empreintes sur {fpath}...")
-        self._on_busy_change(True)
-        self.sync_sensitivity()
+        done_fired = False
 
         def _done(res: Optional[Dict[str, Any]], err: Optional[str]) -> None:
+            nonlocal done_fired
+            done_fired = True
             self._on_busy_change(False)
             self.sync_sensitivity()
             if err or not res:
@@ -384,20 +384,28 @@ class ToolboxView(Gtk.ScrolledWindow):
                 self._row_hash_match.set_subtitle(f"Le fichier correspond exactement ({algo}).")
                 self._badge_hash.set_label("INTACT")
                 self._badge_hash.add_css_class("bf-pill-ok")
-                self._on_toast("Fichier vérifié et conforme.")
+                self._on_toast(t("ui_068"))
             elif matched is False:
-                self._row_hash_match.set_subtitle("Attention : ce fichier ne correspond pas au code attendu.")
-                self._badge_hash.set_label("DIFFÉRENT")
+                self._row_hash_match.set_subtitle(t("ui_018"))
+                self._badge_hash.set_label(t("ui_043"))
                 self._badge_hash.add_css_class("bf-pill-err")
-                self._on_toast("Attention : empreinte différente !")
+                self._on_toast(t("ui_019"))
             else:
                 self._row_hash_match.set_subtitle(
                     "Code SHA-256 calculé ci-dessous." if self._simple_mode else "Empreintes calculées (aucune référence saisie)."
                 )
-                self._badge_hash.set_label("CALCULÉ")
+                self._badge_hash.set_label(t("ui_028"))
                 self._badge_hash.add_css_class("bf-pill-ok")
 
-        self._proc.run_hash_check(fpath, expected, self._on_telemetry, _done)
+        started = self._proc.run_hash_check(fpath, expected, self._on_telemetry, _done)
+        if not started:
+            self._on_toast(t("app_job_busy"))
+            self.sync_sensitivity()
+            return
+        self._on_log("info", f"Calcul des empreintes sur {fpath}...")
+        if not done_fired:
+            self._on_busy_change(True)
+            self.sync_sensitivity()
 
     def _run_benchmark(self, *_args: Any) -> None:
         dev = self._get_device()
@@ -412,21 +420,59 @@ class ToolboxView(Gtk.ScrolledWindow):
         self._on_log("info" if ok else "warn", msg)
         self._on_toast(msg)
 
+    def _confirm_and_start_toolbox(
+        self,
+        dev: Dict[str, Any],
+        job: Dict[str, Any],
+        title: str,
+        detail: str,
+    ) -> None:
+        from engine.disk_utils import build_device_identity, verify_device_identity
+
+        expected_id = build_device_identity(dev)
+        job["expected_device_identity"] = expected_id
+        job["allow_empty_serial"] = False
+
+        def _launch() -> None:
+            cur_dev = self._get_device()
+            allow_empty_sn = not bool(expected_id.get("serial"))
+            job["allow_empty_serial"] = allow_empty_sn
+            try:
+                if not cur_dev:
+                    raise RuntimeError("Périphérique cible introuvable.")
+                verify_device_identity(cur_dev, expected_id, require_identity=True, allow_empty_serial=allow_empty_sn)
+            except Exception as exc:
+                self._on_log("error", str(exc))
+                self._on_toast(t("device_swapped_error"))
+                return
+            self._on_start_job(job, False)
+
+        present_confirm_destroy_dialog(
+            self,
+            dev,
+            title,
+            detail,
+            _launch,
+            simple_mode=self._simple_mode,
+        )
+
     def _run_badblocks(self, *_args: Any) -> None:
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
         destructive = False if self._simple_mode else self._sw_destructive_bb.get_active()
-        job = {"action": "usb_badblocks", "device": dev["path"], "destructive": destructive}
+        expected_id = build_device_identity(dev)
+        job = {
+            "action": "usb_badblocks",
+            "device": dev["path"],
+            "destructive": destructive,
+            "expected_device_identity": expected_id,
+            "allow_empty_serial": False,
+        }
         if destructive:
-            present_confirm_destroy_dialog(
-                self,
-                dev,
-                "Test destructif badblocks (-w)",
-                "Le mode écriture + lecture efface tous les secteurs pour tester la capacité réelle.",
-                lambda: self._on_start_job(job, False),
-                simple_mode=self._simple_mode,
-            )
+            self._confirm_and_start_toolbox(dev, job, t("ui_119"), t("ui_079"))
         else:
             self._on_start_job(job, False)
 
@@ -434,6 +480,9 @@ class ToolboxView(Gtk.ScrolledWindow):
         dev = self._get_device()
         if not dev:
             return
+        from engine.disk_utils import build_device_identity
+
+        expected_id = build_device_identity(dev)
         dlg = Gtk.FileDialog(title="Enregistrer la sauvegarde USB")
         dlg.set_initial_name(f"backup-{dev['name']}.img.gz")
         win = self.get_root()
@@ -450,6 +499,8 @@ class ToolboxView(Gtk.ScrolledWindow):
                             "device": dev["path"],
                             "output_path": out_p,
                             "compress_gz": out_p.endswith(".gz"),
+                            "expected_device_identity": expected_id,
+                            "allow_empty_serial": False,
                         },
                         False,
                     )
@@ -486,13 +537,11 @@ class ToolboxView(Gtk.ScrolledWindow):
                         "device": dev["path"],
                         "image_path": img_p,
                     }
-                    present_confirm_destroy_dialog(
-                        self,
+                    self._confirm_and_start_toolbox(
                         dev,
+                        job,
                         t("toolbox_clone_restore_opt"),
                         f"{t('toolbox_clone_desc')} ({os.path.basename(img_p)})",
-                        lambda: self._on_start_job(job, False),
-                        simple_mode=self._simple_mode,
                     )
             except Exception:
                 pass
@@ -525,11 +574,4 @@ class ToolboxView(Gtk.ScrolledWindow):
             "filesystem": fs,
             "volume_label": label,
         }
-        present_confirm_destroy_dialog(
-            self,
-            dev,
-            op_label,
-            detail,
-            lambda: self._on_start_job(job, False),
-            simple_mode=self._simple_mode,
-        )
+        self._confirm_and_start_toolbox(dev, job, op_label, detail)

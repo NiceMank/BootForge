@@ -408,23 +408,29 @@ def create_persistence_dat_image(
             str(out),
         )
 
+    from engine.proc_control import get_global_registry
+
+    reg = get_global_registry()
     # Create sparse file of exact size
-    subprocess.run(["truncate", "-s", f"{size_mb_clamped}M", str(out)], check=True)
+    reg.run_managed(["truncate", "-s", f"{size_mb_clamped}M", str(out)], check=True)
     # Format ext4 with the exact distribution label (casper-rw for Ubuntu, persistence for Debian/Kali)
     safe_lbl = re.sub(r"[^A-Za-z0-9_-]", "_", label)[:16] or "casper-rw"
-    subprocess.run(["mkfs.ext4", "-F", "-q", "-L", safe_lbl, str(out)], check=True)
+    reg.run_managed(["mkfs.ext4", "-F", "-q", "-L", safe_lbl, str(out)], check=True)
 
     if with_persistence_conf:
         tmp_mnt = tempfile.mkdtemp(prefix="bootforge_pconf_")
         try:
-            subprocess.run(["mount", "-o", "loop", str(out), tmp_mnt], check=True)
+            reg.run_managed(["mount", "-o", "loop", str(out), tmp_mnt], check=True)
             conf_file = Path(tmp_mnt) / "persistence.conf"
             conf_file.write_text("/ union\n", encoding="utf-8")
             os.sync()
         finally:
-            um = subprocess.run(["umount", tmp_mnt], check=False)
-            if um.returncode == 0:
-                try:
-                    os.rmdir(tmp_mnt)
-                except OSError:
-                    pass
+            try:
+                um = reg.run_managed(["umount", tmp_mnt], check=False, timeout=15)
+                if um.returncode == 0:
+                    try:
+                        os.rmdir(tmp_mnt)
+                    except OSError:
+                        pass
+            except (OSError, subprocess.SubprocessError, InterruptedError):
+                pass

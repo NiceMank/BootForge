@@ -25,6 +25,11 @@ if "--engine-job" in sys.argv:
     sub_args = ["run-job", "--job", job_path]
     if event_log:
         sub_args.extend(["--event-log", event_log])
+    if "--cancel-file" in args:
+        c_idx = args.index("--cancel-file")
+        cancel_file = args[c_idx + 1] if c_idx + 1 < len(args) else ""
+        if cancel_file:
+            sub_args.extend(["--cancel-file", cancel_file])
     raise SystemExit(engine_main(sub_args))
 
 # GUI dispatch: Windows PyQt6 or Linux GTK4/Libadwaita

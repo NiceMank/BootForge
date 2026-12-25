@@ -138,7 +138,9 @@ def _collect_sys_usb_metadata(dev_name: str) -> tuple[Optional[int], Optional[st
 
     if vid_pid is None and shutil.which("udevadm"):
         try:
-            proc = subprocess.run(
+            from engine.proc_control import get_global_registry
+
+            proc = get_global_registry().run_managed(
                 ["udevadm", "info", "--query=property", f"--name=/dev/{dev_name}"],
                 capture_output=True,
                 text=True,
@@ -155,7 +157,7 @@ def _collect_sys_usb_metadata(dev_name: str) -> tuple[Optional[int], Optional[st
                 udev_pid = props.get("ID_MODEL_ID") or ""
                 if udev_vid and udev_pid:
                     vid_pid = f"{udev_vid}:{udev_pid}"
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, InterruptedError):
             pass
 
     return speed_mbps, vid_pid
@@ -285,7 +287,9 @@ def list_block_devices() -> List[Dict[str, Any]]:
 
         return list_windows_block_devices()
 
-    proc = subprocess.run(
+    from engine.proc_control import get_global_registry
+
+    proc = get_global_registry().run_managed(
         [
             "lsblk",
             "-J",
@@ -330,7 +334,9 @@ def validate_target_device(
         )
 
     if devices is None:
-        proc = subprocess.run(
+        from engine.proc_control import get_global_registry
+
+        proc = get_global_registry().run_managed(
             [
                 "lsblk",
                 "-J",
@@ -403,6 +409,52 @@ def validate_paths_not_on_device(device: BlockDeviceInfo, *paths: Optional[str])
                 raise SafetyViolationError(
                     f"BLOCAGE SÉCURITÉ : le chemin {raw_p} se trouve sur le périphérique cible {device.path} ({mroot})."
                 )
+
+
+def build_device_identity(device: BlockDeviceInfo | Dict[str, Any]) -> Dict[str, Any]:
+    """Capture a stable hardware identity snapshot to detect device swaps between confirm and execute."""
+    if isinstance(device, dict):
+        get = device.get
+    else:
+        def get(k: str, default: Any = "") -> Any:
+            return getattr(device, k, default)
+
+    return {
+        "path": str(get("path", "") or "").strip(),
+        "size_bytes": int(get("size_bytes", 0) or 0),
+        "serial": str(get("serial", "") or "").strip(),
+        "model": str(get("model", "") or "").strip(),
+        "vendor": str(get("vendor", "") or "").strip(),
+        "vid_pid": str(get("vid_pid", "") or "").strip(),
+    }
+
+
+def verify_device_identity(
+    device: BlockDeviceInfo | Dict[str, Any],
+    expected: Optional[Dict[str, Any]],
+    *,
+    require_identity: bool = True,
+    allow_empty_serial: bool = False,
+) -> None:
+    """Verify the current device strictly matches the identity captured at user confirmation."""
+    if not expected:
+        if require_identity:
+            raise SafetyViolationError(
+                "BLOCAGE SÉCURITÉ : identité matérielle de confirmation absente pour cette opération destructive."
+            )
+        return
+    actual = build_device_identity(device)
+    if require_identity and not str(expected.get("serial") or "").strip() and not allow_empty_serial:
+        raise SafetyViolationError(
+            "BLOCAGE SÉCURITÉ : numéro de série absent — impossible de confirmer l'identité matérielle sans validation explicite."
+        )
+    for field in ("path", "size_bytes", "serial", "model", "vendor", "vid_pid"):
+        exp_val = expected.get(field)
+        act_val = actual.get(field)
+        if exp_val != act_val:
+            raise SafetyViolationError(
+                f"BLOCAGE SÉCURITÉ : le périphérique cible a changé depuis la confirmation ({field}: {exp_val!r} != {act_val!r})."
+            )
 
 
 def sanitize_volume_label(label: str, fstype: str) -> str:

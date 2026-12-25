@@ -30,8 +30,10 @@ jobs:
             util-linux 7zip parted gdisk dosfstools ntfs-3g exfatprogs e2fsprogs \
             desktop-file-utils xvfb
 
-      - name: Syntax check, unit tests & GTK4 smoke test
+      - name: Syntax check, ruff lint, unit tests & GTK4 smoke test
         run: |
+          python3 -m pip install --quiet --break-system-packages ruff
+          ruff check --select F601,F821,E9,PLE,B905 engine bootforge_ui bootforge_win packaging bootforge
           python3 -m compileall -q bootforge_ui bootforge_win engine
           pytest -v
           desktop-file-validate data/io.github.nicemank.BootForge.desktop
@@ -67,13 +69,15 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-win.txt pytest cryptography
+          python -m pip install -r requirements-win.txt pytest cryptography ruff
 
-      - name: Run Windows test suite & PyQt6 smoke test
+      - name: Run Windows lint, test suite & PyQt6 smoke test
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
+          ruff check --select F601,F821,E9,PLE,B905 engine bootforge_ui bootforge_win packaging bootforge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pytest -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:BOOTFORGE_NO_STARTUP_UPDATE = "1"

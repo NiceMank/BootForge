@@ -80,7 +80,16 @@ class BootForgeMainWindow(QMainWindow):
         self._log_count = 0
         self._syncing_dropdown = False
         self._latest_update_result: Optional[UpdateCheckResult] = None
+        self._refresh_gen = 0
+        self._refresh_in_flight = False
+        self._refresh_pending = False
+        self._deferred_hotplug_refresh = False
+        self._job_copy_warnings = 0
         self._allow_close_now = False
+
+        self._hotplug_timer = QTimer(self)
+        self._hotplug_timer.setSingleShot(True)
+        self._hotplug_timer.timeout.connect(self._fire_hotplug_refresh)
 
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
@@ -149,7 +158,7 @@ class BootForgeMainWindow(QMainWindow):
 
         # Nav Tabs
         self._nav_tabs = []
-        self._btn_tab_direct = QPushButton("Créer une clé")
+        self._btn_tab_direct = QPushButton(t("nav_direct_simple"))
         self._btn_tab_direct.setObjectName("NavTab")
         self._btn_tab_direct.setCheckable(True)
         self._btn_tab_direct.setChecked(True)
@@ -157,21 +166,21 @@ class BootForgeMainWindow(QMainWindow):
         th_lay.addWidget(self._btn_tab_direct)
         self._nav_tabs.append(self._btn_tab_direct)
 
-        self._btn_tab_ventoy = QPushButton("Multi-systèmes")
+        self._btn_tab_ventoy = QPushButton(t("nav_ventoy_simple"))
         self._btn_tab_ventoy.setObjectName("NavTab")
         self._btn_tab_ventoy.setCheckable(True)
         self._btn_tab_ventoy.clicked.connect(lambda: self._switch_tab(1))
         th_lay.addWidget(self._btn_tab_ventoy)
         self._nav_tabs.append(self._btn_tab_ventoy)
 
-        self._btn_tab_toolbox = QPushButton("Réparer")
+        self._btn_tab_toolbox = QPushButton(t("nav_toolbox_simple"))
         self._btn_tab_toolbox.setObjectName("NavTab")
         self._btn_tab_toolbox.setCheckable(True)
         self._btn_tab_toolbox.clicked.connect(lambda: self._switch_tab(2))
         th_lay.addWidget(self._btn_tab_toolbox)
         self._nav_tabs.append(self._btn_tab_toolbox)
 
-        self._btn_tab_catalog = QPushButton("Télécharger")
+        self._btn_tab_catalog = QPushButton(t("nav_catalog_simple"))
         self._btn_tab_catalog.setObjectName("NavTab")
         self._btn_tab_catalog.setCheckable(True)
         self._btn_tab_catalog.clicked.connect(lambda: self._switch_tab(3))
@@ -183,14 +192,14 @@ class BootForgeMainWindow(QMainWindow):
         # Mode Selector [ Simple | Avancé ]
         h_mode = QHBoxLayout()
         h_mode.setSpacing(0)
-        self._btn_mode_simple = QPushButton("Simple")
+        self._btn_mode_simple = QPushButton(t("mode_simple"))
         self._btn_mode_simple.setObjectName("ModeBtnLeft")
         self._btn_mode_simple.setCheckable(True)
         self._btn_mode_simple.setChecked(True)
         self._btn_mode_simple.clicked.connect(lambda: self.set_simple_mode(True))
         h_mode.addWidget(self._btn_mode_simple)
 
-        self._btn_mode_adv = QPushButton("Avancé")
+        self._btn_mode_adv = QPushButton(t("mode_advanced"))
         self._btn_mode_adv.setObjectName("ModeBtnRight")
         self._btn_mode_adv.setCheckable(True)
         self._btn_mode_adv.clicked.connect(lambda: self.set_simple_mode(False))
@@ -527,13 +536,41 @@ class BootForgeMainWindow(QMainWindow):
     def _toggle_console(self, checked: bool) -> None:
         self._console_wrap.setVisible(checked)
 
-    def refresh_devices(self) -> None:
+    def refresh_devices(self, silent: bool = False) -> None:
+        if self._task_ctrl.is_busy():
+            self._deferred_hotplug_refresh = True
+            return
+        if getattr(self, "_refresh_in_flight", False):
+            self._refresh_pending = True
+            return
+        self._refresh_in_flight = True
+        self._refresh_gen += 1
+        req_gen = self._refresh_gen
+        prev_paths = {d["path"] for d in self._devices}
+
+        def _finish() -> None:
+            self._refresh_in_flight = False
+            if getattr(self, "_refresh_pending", False):
+                self._refresh_pending = False
+                BootForgeMainWindow.refresh_devices(self, silent=True)
+
         def _ok(devs: List[Dict[str, Any]]) -> None:
+            if req_gen != self._refresh_gen:
+                _finish()
+                return
+            new_paths = {d["path"] for d in devs}
             self._devices = devs
             self._rebuild_device_dropdown()
+            if silent and prev_paths != new_paths:
+                self.show_toast(t("app_hotplug_changed"), level="info")
+            _finish()
 
         def _err(msg: str) -> None:
-            self.append_log("error", f"Erreur inventaire disques : {msg}")
+            if req_gen != self._refresh_gen:
+                _finish()
+                return
+            self.append_log("error", t("log_disk_read_error", err=msg))
+            _finish()
 
         self._async_helper.run_fn(list_block_devices, _ok, _err)
 
@@ -542,6 +579,8 @@ class BootForgeMainWindow(QMainWindow):
         self._rebuild_device_dropdown()
 
     def _rebuild_device_dropdown(self) -> None:
+        had_selection = self._selected_device_path
+        removed_notice = False
         self._syncing_dropdown = True
         try:
             self._cmb_device.clear()
@@ -557,33 +596,52 @@ class BootForgeMainWindow(QMainWindow):
 
             if not visible:
                 self._cmb_device.addItem(t("app_no_device"))
+                if had_selection:
+                    removed_notice = True
                 self._selected_device_path = ""
             else:
-                for d in visible:
-                    sz_txt = format_bytes(d.get("size_bytes", 0))
-                    vtoy = " (Multi-systèmes)" if d.get("ventoy_detected") else ""
-                    if self._simple_mode:
-                        self._cmb_device.addItem(f"{d.get('model', 'Clé USB')} — {sz_txt}{vtoy}")
-                    else:
-                        lock = " [SYSTÈME VERROUILLÉ]" if d.get("is_system_disk") else ""
-                        self._cmb_device.addItem(f"{d.get('model', 'Disque')} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
-
-                # Restore selection
-                match_idx = next((i for i, d in enumerate(visible) if d["path"] == self._selected_device_path), None)
-                if match_idx is not None:
-                    self._cmb_device.setCurrentIndex(match_idx)
-                else:
+                match_idx = next((i for i, d in enumerate(visible) if d["path"] == had_selection), None) if had_selection else None
+                if had_selection and match_idx is None:
+                    # Target disappeared: NEVER silently switch to another disk!
+                    self._visible_devices = []
+                    self._cmb_device.addItem(t("app_select_device_placeholder"))
+                    for d in visible:
+                        sz_txt = format_bytes(d.get("size_bytes", 0))
+                        vtoy = t("app_device_multiboot_tag") if d.get("ventoy_detected") else ""
+                        if self._simple_mode:
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_usb_fallback'))} — {sz_txt}{vtoy}")
+                        else:
+                            lock = t("app_device_locked_tag") if d.get("is_system_disk") else ""
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_disk_fallback'))} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
+                    self._visible_devices = [{}] + visible
                     self._cmb_device.setCurrentIndex(0)
-                    self._selected_device_path = visible[0]["path"]
+                    self._selected_device_path = ""
+                    removed_notice = True
+                else:
+                    for d in visible:
+                        sz_txt = format_bytes(d.get("size_bytes", 0))
+                        vtoy = t("app_device_multiboot_tag") if d.get("ventoy_detected") else ""
+                        if self._simple_mode:
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_usb_fallback'))} — {sz_txt}{vtoy}")
+                        else:
+                            lock = t("app_device_locked_tag") if d.get("is_system_disk") else ""
+                            self._cmb_device.addItem(f"{d.get('model', t('app_device_disk_fallback'))} — {sz_txt} ({d.get('path', '')}){vtoy}{lock}")
+                    if match_idx is not None:
+                        self._cmb_device.setCurrentIndex(match_idx)
+                    else:
+                        self._cmb_device.setCurrentIndex(0)
+                        self._selected_device_path = visible[0]["path"]
         finally:
             self._syncing_dropdown = False
 
+        if removed_notice:
+            self.show_toast(t("device_removed_notice"), level="warn")
         self._sync_selected_device()
 
     def _on_device_selected(self, idx: int) -> None:
         if self._syncing_dropdown or idx < 0 or idx >= len(self._visible_devices):
             return
-        self._selected_device_path = self._visible_devices[idx]["path"]
+        self._selected_device_path = self._visible_devices[idx].get("path", "")
         self._sync_selected_device()
 
     def get_selected_device(self) -> Optional[Dict[str, Any]]:
@@ -605,26 +663,33 @@ class BootForgeMainWindow(QMainWindow):
         self._view_ventoy.on_device_changed()
         self._view_toolbox.sync_sensitivity()
 
-    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> None:
+    def start_engine_job(self, job: Dict[str, Any], dry_run: bool) -> bool:
         if self._task_ctrl.is_busy():
-            self.show_toast("Une opération est déjà en cours.")
-            return
+            self.show_toast(t("app_job_busy"))
+            return False
+
+        self._job_copy_warnings = 0
+        started = self._task_ctrl.run_engine_job(job, dry_run)
+        if not started:
+            self.show_toast(t("app_job_busy"))
+            return False
 
         self._progress_bar.setVisible(True)
         self._lbl_pct.setVisible(True)
         self._progress_bar.setValue(2)
         self._lbl_pct.setText("2 %")
         self._lbl_status_badge.setText(t("status_badge_sim") if dry_run else t("status_badge_running"))
-        self._lbl_status_msg.setText("Préparation de l'opération...")
+        self._lbl_status_msg.setText(t("ui_104"))
+        self._btn_cancel.setEnabled(True)
         self._btn_cancel.setVisible(True)
-
-        self._task_ctrl.run_engine_job(job, dry_run)
+        return True
 
     def _cancel_job(self) -> None:
         self._task_ctrl.cancel()
-        self.append_log("warn", "Annulation demandée par l'utilisateur.")
-        self._lbl_status_badge.setText(t("status_badge_cancelled"))
-        self._lbl_status_msg.setText(t("status_badge_cancelled"))
+        self.append_log("warn", t("ui_cancelling_requested"))
+        self._lbl_status_badge.setText(t("status_badge_cancelling"))
+        self._lbl_status_msg.setText(t("status_badge_cancelling"))
+        self._btn_cancel.setEnabled(False)
 
     def _handle_telemetry(self, ev: Dict[str, Any]) -> None:
         etype = ev.get("type")
@@ -640,10 +705,19 @@ class BootForgeMainWindow(QMainWindow):
                 self._lbl_speed.setVisible(True)
             else:
                 self._lbl_speed.setVisible(False)
+        elif etype == "copy_warning":
+            skipped = list(ev.get("skipped") or [])
+            cnt = int(ev.get("count") or len(skipped) or 1)
+            self._job_copy_warnings += cnt
+            preview = ", ".join(str(x) for x in skipped[:5])
+            if len(skipped) > 5:
+                preview += ", ..."
+            self.append_log("warn", t("status_copy_warning_log", count=cnt, items=preview or "—"))
+            self._lbl_status_badge.setText(t("status_badge_done_warn"))
         elif etype == "log":
             self.append_log(str(ev.get("level") or "info"), str(ev.get("message") or ""))
         elif etype == "error":
-            msg = str(ev.get("message") or "Erreur")
+            msg = str(ev.get("message") or t("status_badge_error"))
             self.append_log("error", msg)
             self._lbl_status_msg.setText(msg)
             self._lbl_status_badge.setText(t("status_badge_error"))
@@ -651,26 +725,63 @@ class BootForgeMainWindow(QMainWindow):
         elif etype == "benchmark_result":
             mbps = float(ev.get("read_mbps") or 0.0)
             self._view_toolbox.set_benchmark_result(mbps)
-            self.append_log("info", f"Débit de lecture mesuré : {mbps:.2f} Mo/s")
+            self.append_log("info", t("log_benchmark_speed", speed=f"{mbps:.2f}"))
 
     def _handle_job_done(self, ok: bool, exit_code: int, err_msg: str) -> None:
-        self._btn_cancel.setVisible(False)
+        still_locked = self._task_ctrl.is_busy()
+        self._btn_cancel.setVisible(still_locked)
         self._lbl_speed.setVisible(False)
-        if ok:
+        if ok and not still_locked:
             self._progress_bar.setValue(100)
             self._lbl_pct.setText("100 %")
-            self._lbl_status_badge.setText(t("status_badge_done"))
-            self.show_toast("Opération terminée avec succès !", level="success")
+            if self._job_copy_warnings > 0:
+                warn_msg = t("status_done_with_warnings_toast", count=self._job_copy_warnings)
+                self._lbl_status_badge.setText(t("status_badge_done_warn"))
+                self._lbl_status_msg.setText(warn_msg)
+                self.show_toast(warn_msg, level="warn")
+            else:
+                self._lbl_status_badge.setText(t("status_badge_done"))
+                self.show_toast(t("ui_093"), level="success")
         else:
             self._lbl_status_badge.setText(t("status_badge_error"))
-            self.show_toast(f"Échec de l'opération : {err_msg or f'Code {exit_code}'}", level="error")
-        self.refresh_devices()
+            if err_msg:
+                self._lbl_status_msg.setText(err_msg)
+            self.show_toast(t("status_op_failed_win", err=err_msg or f"Code {exit_code}"), level="error")
+        if not still_locked:
+            if self._deferred_hotplug_refresh:
+                self._deferred_hotplug_refresh = False
+            self.refresh_devices(silent=True)
+
+    def _fire_hotplug_refresh(self) -> None:
+        if self._task_ctrl.is_busy():
+            self._deferred_hotplug_refresh = True
+            return
+        self.refresh_devices(silent=True)
+
+    def nativeEvent(self, eventType: Any, message: Any) -> tuple[bool, int]:
+        """Handle Windows WM_DEVICECHANGE (0x0219) USB hotplug notifications."""
+        if sys.platform == "win32" and eventType == b"windows_generic_MSG" and message:
+            try:
+                import ctypes.wintypes
+
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0219 and msg.wParam in (0x8000, 0x8004, 0x0007):
+                    if self._task_ctrl.is_busy():
+                        self._deferred_hotplug_refresh = True
+                    else:
+                        self._hotplug_timer.start(650)
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
 
     def _handle_busy_changed(self, busy: bool) -> None:
         self._btn_cancel.setVisible(busy)
         if self._simple_mode:
             self._progress_bar.setVisible(busy)
             self._lbl_pct.setVisible(busy)
+        if not busy and self._deferred_hotplug_refresh:
+            self._deferred_hotplug_refresh = False
+            self.refresh_devices(silent=True)
         self._view_direct.sync_sensitivity()
         self._view_ventoy.sync_sensitivity()
         self._view_toolbox.sync_sensitivity()
@@ -685,7 +796,7 @@ class BootForgeMainWindow(QMainWindow):
 
     def _copy_logs(self) -> None:
         QApplication.clipboard().setText(self._txt_console.toPlainText())
-        self.show_toast("Journal copié.", level="success")
+        self.show_toast(t("ui_077"), level="success")
 
     def _clear_logs(self) -> None:
         self._txt_console.clear()
@@ -717,7 +828,7 @@ class BootForgeMainWindow(QMainWindow):
             self._deps = deps
 
         def _err(msg: str) -> None:
-            self.append_log("error", f"Erreur vérification outils : {msg}")
+            self.append_log("error", t("err_check_deps", err=msg))
 
         self._async_helper.run_fn(check_system_dependencies, _ok, _err)
 
@@ -759,11 +870,21 @@ class BootForgeMainWindow(QMainWindow):
 
         self._async_helper.run_fn(check_for_update, _on_res, lambda _err: None)
 
+    def _sync_update_pill(self, res: Optional[UpdateCheckResult]) -> None:
+        self._latest_update_result = res
+        skipped = load_win_prefs().get("skipped_version", "")
+        if res and res.status == "available" and res.verified and res.latest_version != skipped:
+            self._btn_update_pill.setText(t("update_badge_ready", ver=res.latest_version))
+            self._btn_update_pill.setVisible(True)
+        else:
+            self._btn_update_pill.setVisible(False)
+
     def _open_updates(self) -> None:
         dlg = UpdatesWinDialog(
             is_busy_fn=self._task_ctrl.is_busy,
             on_toast=self.show_toast,
             initial_result=self._latest_update_result,
+            on_result_changed=self._sync_update_pill,
             parent=self,
         )
         dlg.exec()
@@ -773,6 +894,22 @@ class BootForgeMainWindow(QMainWindow):
         dlg.exec()
 
     def closeEvent(self, event: Any) -> None:
+        if not self._allow_close_now and self._task_ctrl.is_untracked_elevated_active():
+            ans = QMessageBox.warning(
+                self,
+                t("close_untracked_uac_title"),
+                t("close_untracked_uac_body"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._task_ctrl.cancel()
+            self._allow_close_now = True
+            self._async_helper.wait_all(25000)
+            super().closeEvent(event)
+            return
         if not self._allow_close_now and self._task_ctrl.is_busy():
             ans = QMessageBox.warning(
                 self,
@@ -784,7 +921,11 @@ class BootForgeMainWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            self._task_ctrl.cancel()
+            stopped = self._task_ctrl.cancel_and_wait(grace_sec=1.5, kill_wait_sec=2.0, timeout_ms=10000)
+            if not stopped:
+                self.show_toast(t("app_job_busy"), level="warn")
+                event.ignore()
+                return
             self._allow_close_now = True
         self._async_helper.wait_all(25000)
         super().closeEvent(event)
